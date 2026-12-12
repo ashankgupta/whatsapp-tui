@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	bubbletea "github.com/charmbracelet/bubbletea"
 	_ "modernc.org/sqlite"
@@ -23,6 +25,29 @@ var (
 // contactsFile holds the names the user saved; created on first run.
 const contactsFile = "contacts.json"
 
+// startDir is the folder the command was run from, before --dir or
+// useDataNextToProgram switch folders; relative file names refer to it.
+var startDir, _ = os.Getwd()
+
+// startupChat is set by `--open <chat>`: the app starts in that conversation.
+var startupChat string
+
+// absFromStart makes a path the user typed absolute, relative to startDir.
+func absFromStart(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	if strings.HasPrefix(path, "~"+string(filepath.Separator)) || path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimLeft(path[1:], `/\`)), nil
+		}
+	}
+	if startDir == "" {
+		return filepath.Abs(path)
+	}
+	return filepath.Join(startDir, path), nil
+}
+
 func main() {
 	args := os.Args[1:]
 
@@ -41,6 +66,15 @@ func main() {
 		args = args[2:]
 	}
 
+	// --open <chat> only applies when the app itself is started. The `open`
+	// subcommand takes its chat as a positional argument instead.
+	var err error
+	args, startupChat, err = takeStartupOpen(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "whatsapp-tui:", err)
+		os.Exit(2)
+	}
+
 	if len(args) > 0 {
 		switch args[0] {
 		case "--version", "-v", "version":
@@ -54,6 +88,21 @@ func main() {
 				useDataNextToProgram()
 			}
 			os.Exit(runSend(args[1:]))
+		case "open":
+			if !dirGiven {
+				useDataNextToProgram()
+			}
+			os.Exit(runOpen(args[1:]))
+		case "schedule":
+			if !dirGiven {
+				useDataNextToProgram()
+			}
+			os.Exit(runSchedule(args[1:]))
+		case "daemon":
+			if !dirGiven {
+				useDataNextToProgram()
+			}
+			os.Exit(runDaemon())
 		case "completion":
 			os.Exit(runCompletion(args[1:]))
 		case "__names":
@@ -86,26 +135,48 @@ func runApp() {
 	}
 	defer store.Close()
 
+	// Claim the control socket first, so `whatsapp-tui send` and the
+	// background timer use this app instead of connecting during startup.
+	control := listenControl()
+	defer control.close()
+
 	// Connect to WhatsApp (session is persisted in session.db)
 	client := whatsapp.Connect(sessionDSN)
 
-	// Listen for incoming messages, calls, archive changes and name updates
+	// Listen for incoming messages, calls, archive changes, read receipts and
+	// name updates.
 	incoming := whatsapp.Listen(client)
 	incomingCalls := whatsapp.ListenCalls(client)
 	archiveEvents := whatsapp.ListenArchive(client)
+	readEvents := whatsapp.ListenRead(client)
 	nameEvents := whatsapp.ListenNames(client)
+	settingsEvents := whatsapp.ListenSettings(client)
+	receiptEvents := whatsapp.ListenReceipts(client)
 
 	// Check for Sixel image support before the TUI takes over the terminal
 	tui.DetectGraphics()
 
-	p := bubbletea.NewProgram(tui.NewModel(contactsFile, contactsList, client, incoming, incomingCalls, archiveEvents, nameEvents, store), bubbletea.WithAltScreen())
+	model := tui.NewModel(contactsFile, contactsList, client, incoming, incomingCalls, archiveEvents, readEvents, nameEvents, store, "unread.json").
+		WithEvents(settingsEvents, receiptEvents)
+	p := bubbletea.NewProgram(model,
+		bubbletea.WithAltScreen(), bubbletea.WithMouseCellMotion())
 
 	// Let `whatsapp-tui send` use this connection while the app is open.
-	stopControl := serveControl(client, store, p)
-	defer stopControl()
+	control.serve(client, store, p)
+
+	// Give the terminal a stable title so the notification's "Open chat"
+	// action can focus this window instead of starting another copy.
+	fmt.Fprint(os.Stdout, "\x1b]0;whatsapp-tui\x07")
+
+	// `--open <chat>` is queued before the event loop starts; Program.Send
+	// blocks until it is running, so do it from a goroutine.
+	if startupChat != "" {
+		chat := startupChat
+		go p.Send(tui.OpenChat(chat))
+	}
 
 	if _, err := p.Run(); err != nil {
-		stopControl()
+		control.close()
 		fmt.Println("💥 App crashed:", err)
 		os.Exit(1)
 	}

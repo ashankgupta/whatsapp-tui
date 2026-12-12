@@ -22,16 +22,25 @@ type (
 // contacts.json always wins, then group and channel titles and people's
 // names from WhatsApp, and finally the raw number or ID.
 func (m Model) chatName(key string) string {
+	return DisplayName(key, m.contacts, m.peopleNames, m.groupNames)
+}
+
+// DisplayName resolves a chat key the same way everywhere: contacts.json,
+// then group and channel titles, then WhatsApp's people names, then a readable
+// fallback. The daemon uses it for notifications too.
+func DisplayName(key string, saved []contacts.Contact, people, groups map[string]string) string {
 	if key == "" {
 		return "Unknown"
 	}
-	if c, ok := m.savedContact(key); ok {
-		return c.Name
+	for _, c := range saved {
+		if c.Number == key {
+			return c.Name
+		}
 	}
-	if name := m.groupNames[key]; name != "" {
+	if name := groups[key]; name != "" {
 		return name
 	}
-	if name := m.peopleNames[key]; name != "" {
+	if name := people[key]; name != "" {
 		return name
 	}
 	id, server, hasServer := strings.Cut(key, "@")

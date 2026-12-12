@@ -12,3 +12,9 @@ downloads/
 dist/
 whatsapp-tui.sock
 completions/
+scheduled/
+schedule-timer
+schedule-run.lock
+schedule.log
+schedule-run.vbs
+unread.json

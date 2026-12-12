@@ -113,14 +113,9 @@ func SetArchived(ctx context.Context, client *whatsmeow.Client, chat string, arc
 		jid = lid
 	}
 	patch := appstate.BuildArchive(jid, archived, lastMessage, nil)
-	err = client.SendAppState(ctx, patch)
-	if err == nil || !errors.Is(err, whatsmeow.ErrAppStateUpdate) {
-		return err == nil, err
-	}
-	client.Log.Warnf("Archive sync failed, trying to repair %s: %v", patch.Type, err)
-
-	if err = repairAndSend(ctx, client, patch); err == nil {
-		return true, nil
+	synced, err = sendPatch(ctx, client, patch)
+	if synced || err == nil || !errors.Is(err, whatsmeow.ErrAppStateUpdate) && !errors.Is(err, appstate.ErrKeyNotFound) {
+		return synced, err
 	}
 	client.Log.Warnf("Could not repair %s, archiving %s on this device only: %v", patch.Type, jid, err)
 
@@ -130,6 +125,26 @@ func SetArchived(ctx context.Context, client *whatsmeow.Client, chat string, arc
 		return false, archiveError(err)
 	}
 	return false, nil
+}
+
+// sendPatch sends an app state patch (archive, mute, pin, star). When
+// WhatsApp rejects it because this device's copy of the settings is out of
+// sync, it repairs the copy and sends again. synced is false with an error
+// that wraps whatsmeow.ErrAppStateUpdate or appstate.ErrKeyNotFound when the
+// repair failed; callers may then apply the change on this device only.
+func sendPatch(ctx context.Context, client *whatsmeow.Client, patch appstate.PatchInfo) (synced bool, err error) {
+	err = client.SendAppState(ctx, patch)
+	if err == nil || !errors.Is(err, whatsmeow.ErrAppStateUpdate) {
+		return err == nil, err
+	}
+	client.Log.Warnf("App state sync failed, trying to repair %s: %v", patch.Type, err)
+	if repairErr := repairAndSend(ctx, client, patch); repairErr != nil {
+		if !errors.Is(repairErr, appstate.ErrKeyNotFound) {
+			repairErr = fmt.Errorf("%w: %w", whatsmeow.ErrAppStateUpdate, repairErr)
+		}
+		return false, repairErr
+	}
+	return true, nil
 }
 
 // repairAndSend brings this device's copy of the chat settings back in sync

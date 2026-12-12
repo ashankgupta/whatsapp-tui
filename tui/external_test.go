@@ -8,6 +8,17 @@ import (
 	"whatsapp-tui/contacts"
 )
 
+func TestOpenChatMsg(t *testing.T) {
+	m := &Model{step: 3}
+	_, _ = m.update(openChatMsg{chat: " 1203630000000000@g.us "})
+	if m.step != 1 || m.activeChat != "1203630000000000@g.us" {
+		t.Fatalf("got step %d, chat %q", m.step, m.activeChat)
+	}
+	if m.returnStep != 3 {
+		t.Fatalf("recent chats should stay one Esc away, got return step %d", m.returnStep)
+	}
+}
+
 func TestResolveChat(t *testing.T) {
 	saved := []contacts.Contact{
 		{Name: "Rahul Sharma", Number: "919876543210"},

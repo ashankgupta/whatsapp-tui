@@ -13,21 +13,34 @@ A terminal-based WhatsApp messenger built in Go using [whatsmeow](https://github
 ## Features
 
 - Send messages and files from the shell or your scripts: `whatsapp-tui send me "Build finished"`
+- Schedule messages to send later (`/later`, or `--at "tomorrow 9:00"`), even while the app is closed
 - Real chat names from WhatsApp: names saved on your phone, group and channel titles and profile names
 - Add, rename and delete contacts from inside the app; `contacts.json` is created automatically
-- WhatsApp-style chat view with sent/received messages
-- Edited and deleted messages update like in WhatsApp; locations, polls, contacts and events show as readable bubbles
+- Familiar WhatsApp-style chat: incoming messages on the left, outgoing on the right
+- Edited and deleted messages update in place; locations, polls, contacts and events show as readable transcript entries
 - Inline image previews rendered with truecolor terminal blocks
-- Save incoming images, documents and other media with `Ctrl+S`
-- Record and send voice messages with `Ctrl+T`; play voice messages and videos with `Ctrl+P` (needs [ffmpeg](https://ffmpeg.org))
-- Send local files with `Ctrl+F` — images are sent as photos, everything else as documents
-- Message reactions — see reactions under bubbles and react to any message with `Ctrl+R`
-- Reply, edit and delete — `Ctrl+A` picks a message to reply to (quoted above your text), edit your own text messages (within 20 minutes) or delete your own for everyone
+- Click a document bubble to choose Download or Open, or use `/doc` from the keyboard; save other media with `/save`
+- Record and send voice messages with `/voice`; play voice messages and videos with `/play` (needs [ffmpeg](https://ffmpeg.org))
+- Send local files with `/file` — images are sent as photos, everything else as documents. `Tab` marks several files at once, and every send asks for an optional caption first
+- Paste a screenshot or files copied in your file manager with `/paste` (Wayland `wl-paste`, X11 `xclip`, macOS and Windows built in)
+- Search a chat with `/find`, and walk your starred messages with `/starred`
+- Forward any message to up to 5 chats (`/act` → `f`); forwarded messages say so
+- `@mentions` in groups: type `@` to pick a member; mentions you receive show names, not numbers
+- Mute (`/mute`, `/mute 1w`, `/mute always`), pin (`/pin`) and star (`/act` → `s`), synced with your phone; pinned chats stay on top
+- Group and chat info with `/info`; message info (who received and read it) with `/act` → `i`
+- Create polls: `/poll Lunch? | Pizza | Sushi` (`-m` first for several answers)
+- Link previews: a link you send gets its page title, like on the phone (`WHATSAPP_TUI_LINK_PREVIEWS=off` turns this off)
+- Media gallery with `/media`: every photo, video and sticker in a chat as a thumbnail grid, plus documents and audio as lists; `Enter` opens, `d` downloads, `g` shows the message in the chat
+- Export a chat to `downloads/` as Markdown with `/export`, or plain text with `/export txt`
+- Live progress bar for uploads and downloads: MB done of total, percent, speed and time left
+- Message reactions — see counts inline with each entry and react to any message with `/react`
+- Emoji picker like WhatsApp's — `Ctrl+E` or `/emoji`: category tabs, Recent, search by name, mouse clicks; `+` in `/react` reacts with any emoji
+- Reply, copy, edit and delete — `/act` picks a message to reply to (quoted above your text), copy, edit your own text messages (within 20 minutes) or delete your own for everyone. Copy uses `wl-copy` on Wayland or `xclip`/`xsel` on X11 (macOS and Windows use their built-in commands)
 - Incoming WhatsApp call alerts with reject (`Ctrl+D`)
-- Open a direct chat in WhatsApp desktop/web with `Ctrl+O`
+- Open a direct chat in WhatsApp desktop/web with `/open`
 - Persistent chat history stored locally in `history.db`
 - Full session persistence in `session.db` (no re-scan after first login)
-- Modern WhatsApp-inspired dark UI with avatars, chat bubbles and unread badges
+- Full-width dark chat UI: slate bars, teal accents, rounded bubbles, bright-green unread badges and a rounded composer, with recent chats one `Tab` away
 - Smooth terminal UI with keyboard navigation
 - Live incoming messages and unread counts (`Tab` to open chats, `/` to search them)
 - Archived chats stay hidden and quiet, synced with your phone — archive or unarchive with `a`, view them with `v`
@@ -38,16 +51,16 @@ A terminal-based WhatsApp messenger built in Go using [whatsmeow](https://github
 
 ## Screenshots
 
-### Contacts and incoming calls
-![Contacts list with unread badges and an incoming call alert](assets/contacts.png)
+### Contacts
+![Contact list with coloured avatars and bright-green unread badges](assets/contacts.png)
 
 ### Chat
-![Chat view with sent and received bubbles, reactions and a document](assets/chat.png)
+![Dark WhatsApp-style chat with incoming and outgoing bubbles](assets/chat.png)
 
-### Inline images and reactions
-![Inline truecolor image preview with reaction picker](assets/media.png)
+### Message actions
+![Highlighted message bubble in the action picker](assets/actions.png)
 
-*Screenshots use demo data.*
+*Screenshots are synthetic renders from the fixtures in `.impeccable/review/`; they contain no account or chat data.*
 
 ---
 
@@ -106,9 +119,9 @@ You don't need to set anything up. On first run the app creates an empty `contac
 
 Manage contacts from inside the app:
 
-- **Contacts screen:** select **+ New contact** at the top of the list (or press `Ctrl+N`) to add someone by number with country code and a name. `Ctrl+E` renames the selected contact and `Ctrl+X` deletes it. Typing a number in the search box first fills it in for you.
+- **Contacts screen:** select **+ New contact** at the top of the list, or type `/new` to add someone by number with country code and a name. `/name` renames the selected contact and `/delete` removes it. Typing a number in the search box first fills it in for you.
 - **Recent chats:** `s` saves the selected chat as a contact, prefilled with its WhatsApp name.
-- **Chat:** `Ctrl+E` saves or renames the person you're talking to.
+- **Chat:** `/name` saves or renames the person you're talking to.
 
 A name you save always takes priority over the WhatsApp name. Contacts are stored in `contacts.json` in this format, if you prefer to edit it by hand:
 
@@ -132,19 +145,19 @@ Numbers are in international format without `+` (e.g. `919876543210` for India).
 
 ## Chat History & Receiving
 
-Messages are saved locally in `history.db`, so conversations survive restarts. Open a contact with `Enter` to see its full history and reply in the same view. Incoming messages arrive live; press `Tab` for a list of recent chats. Reactions are shown under the relevant bubble and persist in `history.db`.
+Messages are saved locally in `history.db`, so conversations survive restarts. Open a contact with `Enter` to see its full history and reply in the same view. Incoming messages arrive live; press `Tab` for a list of recent chats. Reactions are stamped in the message's state column and persist in `history.db`.
 
 Connection diagnostics are appended to `whatsapp.log` so they do not interfere with the terminal UI.
 
-Incoming images are downloaded automatically and shown inline. In terminals with Sixel graphics (foot, WezTerm, Konsole, xterm, iTerm2, Windows Terminal 1.22+, and tmux 3.4+ running in one of them) images are drawn at full resolution; elsewhere they fall back to truecolor half-blocks. Set `WHATSAPP_TUI_IMAGES=blocks` to always use half-blocks, or `WHATSAPP_TUI_IMAGES=sixel` to force Sixel when detection misses your terminal. Previews use the available chat width and height, and captions appear beneath the preview. Press `Ctrl+S` to save the latest downloadable media in the open chat. While reaction mode is active, `Ctrl+S` saves the selected message instead. Files are written to `downloads/` (gitignored).
+Incoming images are downloaded automatically and shown inline. In terminals with Sixel graphics (foot, WezTerm, Konsole, xterm, iTerm2, Windows Terminal 1.22+, and tmux 3.4+ running in one of them) images are drawn at full resolution; elsewhere they fall back to truecolor half-blocks. Set `WHATSAPP_TUI_IMAGES=blocks` to always use half-blocks, or `WHATSAPP_TUI_IMAGES=sixel` to force Sixel when detection misses your terminal. Previews use the available chat width and height, and captions appear beneath the preview. Run `/save` to save the latest downloadable media in the open chat. While a picker is active, it saves the highlighted message instead. Files are written to `downloads/` (gitignored).
 
-Other incoming media types, such as videos, audio, stickers and documents, appear as labelled bubbles and can be saved on demand. Their original media metadata is stored in `history.db` so they can be re-downloaded later if needed. Images and files you send are cached in the local `media/` folder (gitignored). Images are limited to 16 MB for inline sending; larger images and all other file types are sent as documents.
+Other incoming media types, such as videos, audio, stickers and documents, appear as bracketed entries in the transcript and can be saved on demand. Document labels are underlined: left-click one (the app enables terminal mouse reporting) to open a small chooser with **Download to downloads/** and **Open with system app**. The keyboard fallback is `/doc`, which opens the newest document in the chat; use `↑/↓` or `d`/`o` in the chooser, `Enter` to confirm and `Esc` to cancel. Open always saves the file first, then hands it to `xdg-open`, `open` or the Windows shell. Their original media metadata is stored in `history.db` so they can be re-downloaded later if needed. Images and files you send are cached in the local `media/` folder (gitignored). Images are limited to 16 MB for inline sending; larger images and all other file types are sent as documents.
 
 ### Voice messages and videos
 
-Press `Ctrl+T` in a chat to start recording from your default microphone, then `Enter` to send it as a WhatsApp voice note (with duration and waveform) or `Esc` to discard it. Press `Ctrl+P` to play a voice message: the newest one is selected, `↑/↓` picks another, `Enter` plays it and `Ctrl+P` stops playback. Voice messages you receive are downloaded when you first play them, and quiet ones are played at normal loudness.
+Run `/voice` in a chat to start recording from your default microphone, then `Enter` to send it as a WhatsApp voice note (with duration and waveform) or `Esc` to discard it. Run `/play` to play a voice message: the newest one is selected, `↑/↓` picks another and `Enter` plays it. Run `/play` again to stop playback. Voice messages you receive are downloaded when you first play them, and quiet ones are played at normal loudness.
 
-Videos are in the same `Ctrl+P` list. A terminal can't play video, so they open in their own window and are downloaded the first time you play them.
+Videos are in the same `/play` list. A terminal can't play video, so they open in their own window and are downloaded the first time you play them.
 
 This uses [ffmpeg](https://ffmpeg.org), which isn't bundled. Install it once and the app finds it automatically:
 
@@ -157,15 +170,50 @@ winget install ffmpeg      # Windows (restart the terminal afterwards)
 
 Playback uses `ffplay`, which comes with ffmpeg, or `mpv` if that's what you have. On macOS, allow your terminal to use the microphone when asked.
 
-Incoming WhatsApp calls appear as a banner. You can reject them with `Ctrl+D` or hide the alert with `Esc`. `whatsmeow` does not support starting or answering calls, so `Ctrl+O` opens the contact's chat in WhatsApp Desktop/Web where you can use the call button.
+Incoming WhatsApp calls appear as a banner. You can reject them with `Ctrl+D` or hide the alert with `Esc`. `whatsmeow` does not support starting or answering calls, so `/open` opens the contact's chat in WhatsApp Desktop/Web where you can use the call button.
+
+### Slash commands
+
+App actions are typed as commands in the chat composer or a list search box. `/help` prints the full list inside the app. To send a literal slash message, double it: `//help` sends `/help`.
+
+| Command | Action |
+| --- | --- |
+| `/help` | Open the command list (also `F1`): what each command does, type to filter, `Enter` runs one |
+| `/act` | Pick a message to reply to, forward, copy, star, see info for, edit or delete |
+| `/file [path]` | Send a local file; with no path (or a folder), browse for one: type to filter, Enter opens a folder or sends, ← goes up |
+| `/voice` | Record a voice message (`Enter` send, `Esc` discard) |
+| `/later [message]` | Ask when to send a message, or open Scheduled with no message |
+| `/play` | Pick a voice message or video; run again to stop playback |
+| `/save` | Save the highlighted media |
+| `/doc` | Open the newest document's action chooser (Download / Open) |
+| `/emoji` | Open the emoji picker (same as `Ctrl+E`) |
+| `/react` | Pick a message and choose a reaction with `1`–`6`, or `+` for any emoji |
+| `/name` | Add or rename the current contact |
+| `/new [number]` | Add a contact |
+| `/delete` | Delete the selected contact |
+| `/open` | Open the direct chat in WhatsApp Desktop/Web |
+| `/recents` | Open recent chats |
+| `/find words` | Search the chat: `↑/↓` (or `n`/`N`) older/newer match, `Enter` stay, `Esc` back |
+| `/starred` | Walk the chat's starred messages |
+| `/paste` | Send the image or files on the clipboard |
+| `/poll Q \| a \| b` | Send a poll; `/poll -m …` allows several answers |
+| `/mute [8h\|1w\|always\|off]` | Mute the chat (8 hours by default; again to unmute); `/unmute` |
+| `/pin` | Pin or unpin the chat |
+| `/media` | Gallery of the chat's photos, videos, documents and audio: `←↑↓→` move, `Tab` switch tab, `Enter` open, `d` download, `g` show in chat, `Esc` close |
+| `/info` | Chat or group info: members, admins, created, starred count |
+| `/export [txt]` | Write the whole chat to `downloads/` as Markdown (or plain text) |
 
 ### Keyboard shortcuts
 
+Typing `/` in a chat lists matching commands above the composer (`↑↓` choose, `Enter` run, `Tab` complete, `Esc` hide), so you rarely need `/help`.
+
+Navigation and editing keys stay as keys; app actions use slash commands above. `Ctrl+C` quits, `Ctrl+U` clears an input, `Ctrl+N` adds a composer line and `Ctrl+E` opens the emoji picker.
+
 | Screen | Keys |
 | --- | --- |
-| Contacts | `↑/↓` navigate, `Enter` open chat, `Ctrl+N` new contact, `Ctrl+E` edit, `Ctrl+X` delete, `Tab` recent chats, `Ctrl+O` open in WhatsApp, `Esc` clear search, `q` quit |
-| Chat | type to compose, `Enter` send, `Ctrl+N` new line, `Ctrl+F` attach a local file (type/paste path, `Enter` send, `Esc` cancel, `Ctrl+U` clear), `Ctrl+T` record a voice message (`Enter` send, `Esc` discard), `Ctrl+P` play a voice message or video (`↑/↓` pick, `Enter` play, `Ctrl+P` again stops), `Ctrl+S` save latest media (selected media while reacting), `↑/↓` scroll, `Ctrl+R` react (`↑/↓` pick message, `1`–`6` choose emoji, same emoji again removes, `Esc` cancel), `Ctrl+A` message actions (`↑/↓` pick message, `r` reply, `e` edit your own, `d` delete your own then `y` to confirm, `Esc` cancel; `Esc` also cancels a pending reply or edit), `Ctrl+E` save/rename contact, `Ctrl+O` open in WhatsApp, `Esc` back, `Ctrl+C` quit |
-| Recent chats | `/` search by name or number (finds archived chats too; `Esc` closes), `↑/↓` navigate, `Enter` open, `s` save contact, `a` archive/unarchive, `v` show archived chats, `Tab` back, `Ctrl+O` open in WhatsApp, `q` quit |
+| Contacts | `↑/↓` navigate, `Enter` open chat, `/new`, `/name`, `/delete`, `Tab` recent chats, `/open`, `Esc` clear search, `q` quit |
+| Chat | type to compose or a `/command`, `Enter` send or run, `^N` new line, `/later` schedule (with no message: open Scheduled), `^E` emoji picker (arrows move, `Tab` category, type to search, `Enter` insert, `Backspace` removes the last emoji, `Esc` close), `/file` browse for a file (type to filter, `Tab` mark several, `Enter` open folder or choose, `←` up, or paste a path), then type an optional caption and `Enter` send (`Esc` cancel), `@` in groups suggests members (`Tab`/`Enter` insert), `/voice` record (`Enter` send, `Esc` discard), `/play` play (`↑/↓` pick, `Enter` play, `/play` again stops), `/save` save media, mouse click a document to choose Download/Open (or `/doc` for the keyboard fallback: `↑/↓` or `d`/`o`, `Enter`, `Esc`), `↑/↓` scroll, `/react` (`↑/↓` pick, `1`–`6` choose, `+` any emoji, same emoji again removes, `Esc` cancel), `/act` (`↑/↓` pick, `r` reply, `f` forward (`Space` marks up to 5 chats, `Enter` sends), `c` copy, `s` star, `i` info, `e` edit, `d` delete then `y`, `Esc` cancel; `Esc` also cancels a pending reply or edit), `/name` rename contact, `/open` WhatsApp, `Esc` back, `Ctrl+C` quit |
+| Recent chats | `/` search or command, `↑/↓` navigate, `Enter` open, `s` save contact, `a` archive/unarchive, `p` pin/unpin, `m` mute 8 h/unmute, `v` show archived chats, `Tab` back, `/open` WhatsApp, `q` quit |
 | Call alert | `Ctrl+D` reject, `Esc` hide |
 
 ## Send from the command line
@@ -206,6 +254,31 @@ On Windows, PowerShell blocks profile scripts by default. If it does, `completio
 **Where suggestions come from:** your saved contacts, your phone's address book and your groups. They show up instantly, without going online. Group names are remembered each time the app runs, so open the app once after updating. When several people share a name, each is offered with their number, e.g. `Rahul (+91 98765 43210)`.
 
 `whatsapp-tui send` finds your data in the folder you run it from, or next to the program itself, so it works from anywhere. To use another folder, add `--dir`.
+
+## Scheduled messages
+
+Write a message now and have it sent later. WhatsApp itself can't do this.
+
+**In the app:** type `/later your message`, then say when: `9:00`, `6pm`, `tomorrow 8am`, `in 2h`, `fri 18:30`, `25 dec 00:00` or `2026-12-31 23:59`. The time is shown as you type, so you can check it before pressing `Enter`. The chat then shows a line like *🕒 2 scheduled · next tomorrow 09:00*.
+
+Run `/later` with no message to see everything scheduled: `Enter` sends it now, `e` changes the time, `d` cancels it, and `o` opens the chat.
+
+**From the command line:**
+
+```bash
+whatsapp-tui send Mom --at "tomorrow 9:00" "Happy birthday! 🎂"
+whatsapp-tui send me --at "in 30m" "Take the laptop charger"
+whatsapp-tui send Team --at "fri 17:00" --file report.pdf "Weekly report"
+whatsapp-tui schedule                 # list them
+whatsapp-tui schedule cancel 3        # cancel by ID
+```
+
+**When they're sent:**
+- **While the app is open:** on time.
+- **While the app is closed:** turn on background sending once with `whatsapp-tui schedule install`. It adds a small timer that checks every minute: a systemd timer (or cron) on Linux, launchd on macOS, Task Scheduler on Windows. `whatsapp-tui schedule uninstall` turns it off. The computer has to be on; on Linux you also have to be logged in.
+- **If the computer was off** and a message is more than 6 hours late, it isn't sent on its own. A birthday wish shouldn't arrive the next evening. It shows as *missed* in the list, where you can send it, give it a new time, or cancel it.
+
+Each message is sent only once, even with the app and the timer both running. If something goes wrong, it's retried with the same message ID, so it can't arrive twice.
 
 ## Disclaimer
 

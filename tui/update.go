@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/rivo/uniseg"
 	"path/filepath"
 	"strings"
 	"time"
@@ -52,7 +53,7 @@ func (m *Model) Update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 // progress, which stays until the work finishes.
 func (m Model) statusBusy() bool {
 	return m.isSending || m.isUploading || m.isSavingMedia || m.isArchiving ||
-		m.player != nil || m.playingID != ""
+		m.openingFile || m.player != nil || m.playingID != "" || m.finding || m.isSyncing
 }
 
 // afterStatusResize keeps lists and the chat in place when the notification
@@ -68,6 +69,8 @@ func (m *Model) afterStatusResize(before int, wasBottom bool) {
 		m.keepChatBottom(wasBottom)
 	case 3:
 		m.adjustConvScroll()
+	case stepScheduled:
+		m.adjustSchedScroll()
 	}
 }
 
@@ -95,10 +98,40 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 		}
 		return m, nil
 
+	case bubbletea.MouseMsg:
+		if m.step == 1 && m.emojiPick != nil {
+			return m, m.handleEmojiMouse(msg)
+		}
+		if m.step == 1 && m.gallery != nil {
+			return m, m.handleGalleryMouse(msg)
+		}
+		if msg.Button != bubbletea.MouseButtonLeft || msg.Action != bubbletea.MouseActionPress {
+			return m, nil
+		}
+		if m.docChoice != nil {
+			return m, m.handleDocumentChooserClick(msg)
+		}
+		if m.form != nil || m.activeCall != nil || m.selectionActive() ||
+			m.attaching || m.whenPrompt || m.recorder != nil || m.choosingAudio {
+			return m, nil
+		}
+		if index := m.documentIndexAtMouse(msg); index >= 0 {
+			m.openDocumentChooser(index)
+		}
+		return m, nil
+
 	case bubbletea.KeyMsg:
 		if msg.Type == bubbletea.KeyCtrlC {
 			m.stopAudio()
 			return m, bubbletea.Quit
+		}
+
+		if m.help != nil {
+			return m, m.handleHelpKey(msg)
+		}
+		if msg.Type == bubbletea.KeyF1 && m.form == nil {
+			m.openHelp()
+			return m, nil
 		}
 
 		if m.activeCall != nil {
@@ -123,48 +156,22 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			return m, m.handleFormKey(msg)
 		}
 
+		if cmd, handled := m.handleScheduleKey(msg); handled {
+			return m, cmd
+		}
+
 		if cmd, handled := m.handleVoiceKey(msg); handled {
+			return m, cmd
+		}
+
+		if m.step == 1 && m.docChoice != nil {
+			cmd, _ := m.handleDocumentChoiceKey(msg)
 			return m, cmd
 		}
 
 		if m.step == 3 {
 			if cmd, handled := m.handleChatSearchKey(msg); handled {
 				return m, cmd
-			}
-		}
-
-		// Contact shortcuts: ^N new and ^X delete on the contacts screen,
-		// ^E save or rename on the contacts screen and in a chat.
-		switch msg.String() {
-		case "ctrl+n":
-			if m.step == 0 {
-				m.openNewContactForm()
-				return m, nil
-			}
-		case "ctrl+e":
-			switch m.step {
-			case 0:
-				if !m.addContactSelected() && m.selected < len(m.filteredContacts) {
-					m.openEditContactForm(m.filteredContacts[m.selected].Number)
-				}
-				return m, nil
-			case 1:
-				if !m.attaching && !m.selecting() && !m.savingMedia {
-					wasBottom := m.chatScroll >= m.maxChatScroll()
-					m.openEditContactForm(m.activeChat)
-					m.keepChatBottom(wasBottom)
-					return m, nil
-				}
-			case 3:
-				if len(m.chatList) > 0 && m.convSelected < len(m.chatList) {
-					m.openEditContactForm(m.chatList[m.convSelected].ChatJID)
-				}
-				return m, nil
-			}
-		case "ctrl+x":
-			if m.step == 0 && !m.addContactSelected() && m.selected < len(m.filteredContacts) {
-				m.openDeleteContactForm(m.filteredContacts[m.selected])
-				return m, nil
 			}
 		}
 
@@ -183,7 +190,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 				if m.saveTarget < len(m.chatMessages)-1 {
 					m.saveTarget++
 				}
-			case "esc", "ctrl+s":
+			case "esc":
 				m.savingMedia = false
 				m.chatScroll = m.saveScroll
 				m.statusMessage = ""
@@ -191,11 +198,25 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			return m, nil
 		}
 
-		if m.step == 1 && !m.attaching && msg.String() == "ctrl+s" {
-			if cmd := m.saveSelectedMedia(); cmd != nil {
-				return m, cmd
-			}
+		if m.step == 1 && m.emojiPick != nil {
+			return m, m.handleEmojiKey(msg)
+		}
+
+		if m.step == 1 && m.gallery != nil {
+			return m, m.handleGalleryKey(msg)
+		}
+
+		if m.step == 1 && m.forward != nil {
+			return m, m.handleForwardKey(msg)
+		}
+
+		if m.step == 1 && m.info != nil {
+			m.handleInfoKey(msg)
 			return m, nil
+		}
+
+		if m.step == 1 && m.finding {
+			return m, m.handleFindKey(msg)
 		}
 
 		if m.step == 1 && m.reacting {
@@ -206,16 +227,9 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 					m.statusMessage = "No message to react to"
 					return m, nil
 				}
-				emoji := reactionEmojis[int(msg.Runes[0]-'1')]
-				target := m.chatMessages[m.reactionTarget]
-				send := emoji
-				if target.Reactions[m.ownUser()] == emoji {
-					send = ""
-				}
-				m.chatScroll = m.reactionTarget
-				m.reacting = false
-				m.statusMessage = "Reacting..."
-				return m, m.sendReactionCmd(target, send)
+				return m, m.reactWith(reactionEmojis[int(msg.Runes[0]-'1')])
+			case "+", "=":
+				m.openEmojiPicker(true)
 			case "up", "k":
 				if m.reactionTarget > 0 {
 					m.reactionTarget--
@@ -224,7 +238,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 				if m.reactionTarget < len(m.chatMessages)-1 {
 					m.reactionTarget++
 				}
-			case "esc", "ctrl+r":
+			case "esc":
 				m.reacting = false
 				m.chatScroll = m.reactionScroll
 				m.statusMessage = ""
@@ -236,94 +250,38 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			return m, m.handleActionKey(msg)
 		}
 
-		if m.step == 1 && m.attaching {
+		if m.step == 1 && m.attaching && m.filePick != nil {
+			return m, m.handlePickerKey(msg)
+		}
+
+		if m.step == 1 && m.handleMentionKey(msg) {
+			return m, nil
+		}
+
+		if m.step == 1 && m.handleSlashKey(msg) {
+			return m, nil
+		}
+		if m.step == 1 && msg.Type == bubbletea.KeyEnter && len(m.pendingFiles) == 0 {
+			if cmd, ok := m.slashEnter(); ok {
+				return m, cmd
+			}
+		}
+
+		if m.step == 1 && len(m.pendingFiles) > 0 {
 			switch msg.Type {
-			case bubbletea.KeyEsc:
-				wasBottom := m.chatScroll >= m.maxChatScroll()
-				m.attaching = false
-				m.attachInput = ""
-				m.statusMessage = "File attach cancelled"
-				if wasBottom {
-					m.chatScroll = m.maxChatScroll()
-				}
 			case bubbletea.KeyEnter:
-				path, err := resolveLocalPath(m.attachInput)
-				if err != nil {
-					m.statusMessage = "❌ " + err.Error()
-					return m, nil
+				// A command typed in the caption box still runs (e.g. /help);
+				// anything else is the caption.
+				if strings.HasPrefix(m.commandText(), "/") && !strings.HasPrefix(m.commandText(), "//") {
+					if cmd, handled := m.runCommand(m.commandText()); handled {
+						return m, cmd
+					}
 				}
-				wasBottom := m.chatScroll >= m.maxChatScroll()
-				m.attaching = false
-				m.attachInput = ""
-				m.isUploading = true
-				m.statusMessage = "Uploading " + filepath.Base(path) + "..."
-				if wasBottom {
-					m.chatScroll = m.maxChatScroll()
-				}
-				return m, m.sendFileCmd(path)
-			case bubbletea.KeyBackspace:
-				runes := []rune(m.attachInput)
-				if len(runes) > 0 {
-					m.attachInput = string(runes[:len(runes)-1])
-				}
-			case bubbletea.KeySpace:
-				m.attachInput += " "
-			case bubbletea.KeyRunes:
-				m.attachInput += typedText(msg.Runes)
-			case bubbletea.KeyCtrlU:
-				m.attachInput = ""
-			}
-			return m, nil
-		}
-
-		if m.step == 1 && msg.String() == "ctrl+f" {
-			if m.isSending || m.isUploading {
-				m.statusMessage = "Please wait for the current send to finish"
+				return m, m.sendPendingFiles()
+			case bubbletea.KeyEsc:
+				m.cancelPendingFiles()
 				return m, nil
 			}
-			wasBottom := m.chatScroll >= m.maxChatScroll()
-			m.attaching = true
-			m.attachInput = ""
-			m.statusMessage = "Type a file path and press Enter"
-			if wasBottom {
-				m.chatScroll = m.maxChatScroll()
-			}
-			return m, nil
-		}
-
-		if m.step == 1 && msg.String() == "ctrl+a" {
-			if len(m.chatMessages) == 0 {
-				m.statusMessage = "No message to reply to"
-				return m, nil
-			}
-			m.acting = true
-			m.confirmDelete = false
-			m.reactionTarget = len(m.chatMessages) - 1
-			m.reactionScroll = m.chatScroll
-			m.statusMessage = ""
-			return m, nil
-		}
-
-		if m.step == 1 && msg.String() == "ctrl+r" {
-			if len(m.chatMessages) == 0 {
-				m.statusMessage = "No message to react to"
-				return m, nil
-			}
-			m.reacting = true
-			m.reactionTarget = len(m.chatMessages) - 1
-			m.reactionScroll = m.chatScroll
-			m.statusMessage = ""
-			return m, nil
-		}
-
-		if msg.String() == "ctrl+o" {
-			number, err := m.whatsappNumber()
-			if err != nil {
-				m.statusMessage = "❌ " + err.Error()
-				return m, nil
-			}
-			m.statusMessage = "Opening WhatsApp chat..."
-			return m, openWhatsAppCmd(number)
 		}
 
 		if msg.String() == "q" && m.step != 1 && !(m.step == 0 && m.searchQuery != "") {
@@ -332,6 +290,12 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 		}
 
 		switch msg.Type {
+		case bubbletea.KeyCtrlE:
+			if m.step == 1 {
+				m.openEmojiPicker(false)
+				return m, nil
+			}
+
 		case bubbletea.KeyCtrlN:
 			if m.step == 1 {
 				wasBottom := m.chatScroll >= m.maxChatScroll()
@@ -344,19 +308,22 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			}
 
 		case bubbletea.KeyEnter:
+			if cmd, handled := m.runCommand(m.commandText()); handled {
+				return m, cmd
+			}
 			switch m.step {
 			case 0:
 				if m.addContactSelected() {
 					m.openNewContactForm()
 					return m, nil
 				}
-				m.openChat(m.filteredContacts[m.selected].Number)
+				return m, m.openChat(m.filteredContacts[m.selected].Number)
 			case 1:
 				if m.isSending || m.isUploading {
 					m.statusMessage = "Please wait for the current send to finish"
 					return m, nil
 				}
-				text := strings.TrimSpace(strings.Join(m.messageLines, "\n"))
+				text := strings.TrimSpace(unescapeCommand(strings.Join(m.messageLines, "\n")))
 				if text == "" {
 					m.statusMessage = "Message cannot be empty"
 					return m, nil
@@ -367,10 +334,12 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 					return m, m.editMessageCmd(*m.editing, text)
 				}
 				m.statusMessage = "Sending message..."
-				return m, m.sendMessageCmd()
+				cmd := m.sendMessageCmd()
+				m.draftMentions, m.mention = nil, mentionState{}
+				return m, cmd
 			case 3:
 				if len(m.chatList) > 0 && m.convSelected < len(m.chatList) {
-					m.openChat(m.chatList[m.convSelected].ChatJID)
+					return m, m.openChat(m.chatList[m.convSelected].ChatJID)
 				}
 			}
 
@@ -501,6 +470,16 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 				case "v":
 					m.setShowArchived(!m.showArchived)
 					m.statusMessage = ""
+				case "p", "m":
+					if len(m.chatList) == 0 || m.convSelected >= len(m.chatList) {
+						return m, nil
+					}
+					chat := m.chatList[m.convSelected].ChatJID
+					if string(msg.Runes) == "p" {
+						return m, m.pinCmd(chat, !m.isPinned(chat))
+					}
+					muted := m.isMuted(chat)
+					return m, m.muteCmd(chat, !muted, defaultMute, "for 8 hours")
 				case "s":
 					if len(m.chatList) > 0 && m.convSelected < len(m.chatList) {
 						m.openEditContactForm(m.chatList[m.convSelected].ChatJID)
@@ -577,20 +556,55 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			} else if !msg.FromMe && !m.isArchived(chatJID) {
 				// Archived chats stay quiet, like WhatsApp's "Keep chats archived".
 				m.unread[chatJID]++
+				m.persistUnread()
 				m.statusMessage = "New message from " + m.chatName(chatJID)
 			}
 			m.refreshConversations()
 		}
 
 		cmd := m.waitForIncoming()
+		if inserted && !msg.FromMe && m.step == 1 && chatJID == m.activeChat {
+			cmd = bubbletea.Batch(cmd, m.markReadCmd(chatJID, []history.Message{record}, 1))
+		}
 		if willDownload {
 			cmd = bubbletea.Batch(cmd, m.downloadImageCmd(record, msg.Raw))
 		}
 		return m, cmd
 
+	case scheduleTickMsg:
+		cmds := []bubbletea.Cmd{scheduleTick()}
+		if !m.schedBusy {
+			if cmd := m.sendDueCmd(); cmd != nil {
+				m.schedBusy = true
+				cmds = append(cmds, cmd)
+			}
+		}
+		return m, bubbletea.Batch(cmds...)
+
+	case checkScheduledMsg:
+		m.reloadScheduled()
+		if m.schedBusy {
+			return m, nil
+		}
+		cmd := m.sendDueCmd()
+		m.schedBusy = cmd != nil
+		return m, cmd
+
+	case scheduledSentMsg:
+		m.schedBusy = false
+		m.handleScheduledSent(msg)
+		return m, nil
+
+	case scheduledReadyMsg:
+		m.reloadScheduled()
+		return m, nil
+
 	case externalSentMsg:
 		m.handleExternalSent(msg)
 		return m, nil
+
+	case openChatMsg:
+		return m, m.openChat(strings.TrimSpace(msg.chat))
 
 	case voiceTickMsg:
 		return m, m.handleVoiceTick()
@@ -658,6 +672,9 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			ReplyID:     msg.replyID,
 			ReplyText:   msg.replyText,
 			ReplySender: msg.replySender,
+
+			PreviewTitle: msg.previewTitle,
+			PreviewURL:   msg.previewURL,
 		}
 
 		inserted := true
@@ -686,6 +703,13 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 		if m.statusMessage == "" || !strings.HasPrefix(m.statusMessage, "Sent, but") {
 			m.statusMessage = "✅ Message sent"
 		}
+
+	case copyResult:
+		if msg.err != nil {
+			m.statusMessage = "❌ Could not copy message: " + msg.err.Error()
+			return m, nil
+		}
+		m.statusMessage = "✅ Message copied to clipboard"
 
 	case editResult:
 		m.isSending = false
@@ -758,6 +782,9 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 	case mediaResult:
 		wasBottom := m.step == 1 && msg.chatJID == m.activeChat && m.chatScroll >= m.maxChatScroll()
 		delete(m.mediaPending, msg.waID)
+		quiet := m.backfilling[msg.waID]
+		delete(m.backfilling, msg.waID)
+		next := m.nextImageDownloads(1)
 		if msg.err != nil {
 			hasMedia := m.hasMediaPath(msg.waID)
 			if !hasMedia && m.store != nil {
@@ -767,12 +794,12 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			}
 			if !hasMedia {
 				m.mediaErrors[msg.waID] = "download failed"
-				if m.step == 1 && msg.chatJID == m.activeChat {
+				if m.step == 1 && msg.chatJID == m.activeChat && !quiet {
 					m.statusMessage = "❌ Could not download image: " + msg.err.Error()
 				}
 			}
 			m.keepChatBottom(wasBottom)
-			return m, nil
+			return m, next
 		}
 
 		if m.store != nil {
@@ -781,7 +808,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			}
 		}
 		delete(m.mediaErrors, msg.waID)
-		if msg.note != "" && m.step == 1 && msg.chatJID == m.activeChat {
+		if msg.note != "" && m.step == 1 && msg.chatJID == m.activeChat && !quiet {
 			m.statusMessage = "⚠️ " + msg.note
 		}
 		if m.step == 1 && msg.chatJID == m.activeChat {
@@ -794,7 +821,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 				m.chatMessages[i].MediaName = msg.mediaName
 				break
 			}
-			if m.statusMessage == "" {
+			if m.statusMessage == "" && !quiet {
 				m.statusMessage = "✅ Image loaded"
 			}
 			if maxScroll := m.maxChatScroll(); m.chatScroll > maxScroll {
@@ -802,10 +829,14 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			}
 			m.keepChatBottom(wasBottom)
 		}
+		if next != nil {
+			return m, next
+		}
 
 	case mediaSaveResult:
 		m.isSavingMedia = false
 		if msg.err != nil {
+			m.openAfterSave = false
 			m.statusMessage = "❌ Could not save media: " + msg.err.Error()
 			return m, nil
 		}
@@ -816,6 +847,9 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 				if err := m.store.SetMediaPath(msg.waID, msg.mediaType, msg.cachedPath, msg.mediaName); err != nil {
 					m.statusMessage = "Saved to " + msg.path + " (history update failed)"
 					m.keepChatBottom(wasBottom)
+					if m.openAfterSave {
+						return m, m.openSavedDocument(msg.path)
+					}
 					return m, nil
 				}
 			}
@@ -831,13 +865,71 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			}
 			delete(m.mediaPending, msg.waID)
 			delete(m.mediaErrors, msg.waID)
+			m.gallerySaved(msg.waID, msg.cachedPath)
+		}
+		if m.openAfterSave {
+			m.keepChatBottom(wasBottom)
+			return m, m.openSavedDocument(msg.path)
 		}
 		m.statusMessage = "✅ Saved to " + msg.path
 		m.keepChatBottom(wasBottom)
 
+	case openFileResult:
+		m.openingFile = false
+		if msg.err != nil {
+			m.statusMessage = "❌ Could not open " + filepath.Base(msg.path) + ": " + msg.err.Error()
+			return m, nil
+		}
+		m.statusMessage = "✅ Opened " + filepath.Base(msg.path)
+
+	case transferProgressMsg:
+		return m, m.handleTransferProgress(msg)
+
+	case transferDoneMsg:
+		return m, m.handleTransferDone(msg)
+
+	case settingsResult:
+		m.handleSettingsResult(msg)
+		return m, nil
+
+	case settingsEventMsg:
+		m.applySettings(msg)
+		return m, m.waitForSettings()
+
+	case galleryThumbsMsg:
+		m.handleGalleryThumbs(msg)
+		return m, nil
+
+	case pasteResult:
+		m.handlePasteResult(msg)
+		return m, nil
+
+	case forwardResult:
+		m.handleForwardResult(msg)
+		return m, nil
+
+	case groupInfoMsg:
+		m.handleGroupInfo(msg)
+		return m, nil
+
+	case receiptEventMsg:
+		m.handleReceipt(msg)
+		return m, m.waitForReceipts()
+
+	case exportResult:
+		m.handleExportResult(msg)
+		return m, nil
+
+	case pickDirMsg:
+		m.handlePickDir(msg)
+		return m, nil
+
 	case fileSendResult:
 		m.isUploading = false
 		if msg.err != nil {
+			if cmd, ok := m.continueBatch(msg); ok {
+				return m, cmd
+			}
 			m.statusMessage = "❌ File send failed: " + msg.err.Error()
 			return m, nil
 		}
@@ -901,15 +993,42 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 		} else if m.statusMessage == "" || !strings.HasPrefix(m.statusMessage, "Sent, but") {
 			m.statusMessage = "✅ File sent"
 		}
+		if cmd, ok := m.continueBatch(msg); ok {
+			return m, cmd
+		}
 
 	case archiveEventMsg:
 		m.archived[msg.Chat] = msg.Archived
 		if msg.Archived {
 			delete(m.unread, msg.Chat)
+			m.persistUnread()
 		}
 		m.refreshConversations()
 		m.adjustConvScroll()
 		return m, m.waitForArchive()
+
+	case readEventMsg:
+		if _, ok := m.unread[msg.Chat]; ok {
+			delete(m.unread, msg.Chat)
+			m.persistUnread()
+			m.refreshConversations()
+		}
+		return m, m.waitForRead()
+
+	case markReadResultMsg:
+		if msg.err != nil {
+			if msg.restore > 0 {
+				m.unread[msg.chat] += msg.restore
+			}
+			m.statusMessage = "⚠️ Could not mark chat read: " + msg.err.Error()
+		} else if _, ok := m.unread[msg.chat]; ok {
+			delete(m.unread, msg.chat)
+		}
+		if msg.err == nil || msg.restore > 0 {
+			m.persistUnread()
+		}
+		m.refreshConversations()
+		return m, nil
 
 	case archiveResult:
 		m.isArchiving = false
@@ -920,6 +1039,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 		m.archived[msg.chatJID] = msg.archived
 		if msg.archived {
 			delete(m.unread, msg.chatJID)
+			m.persistUnread()
 			m.statusMessage = "✅ Archived " + m.chatName(msg.chatJID)
 		} else {
 			m.statusMessage = "✅ Unarchived " + m.chatName(msg.chatJID)
@@ -973,7 +1093,8 @@ func (m *Model) appendInput(text string) {
 	m.messageLines[m.currentLine] += text
 }
 
-// deleteInputRune removes the last rune of the current input line, or merges
+// deleteInputRune removes the last character of the current input line (a
+// whole grapheme, so ❤️ or 👩‍💻 go in one press), or merges
 // the line into the previous one when it is empty.
 func (m *Model) deleteInputRune() {
 	if len(m.messageLines) == 0 {
@@ -985,9 +1106,8 @@ func (m *Model) deleteInputRune() {
 		m.currentLine = len(m.messageLines) - 1
 	}
 
-	line := []rune(m.messageLines[m.currentLine])
-	if len(line) > 0 {
-		m.messageLines[m.currentLine] = string(line[:len(line)-1])
+	if line := m.messageLines[m.currentLine]; line != "" {
+		m.messageLines[m.currentLine] = dropLastGrapheme(line)
 		return
 	}
 
@@ -995,4 +1115,14 @@ func (m *Model) deleteInputRune() {
 		m.messageLines = m.messageLines[:m.currentLine]
 		m.currentLine--
 	}
+}
+
+// dropLastGrapheme removes the last user-perceived character from s.
+func dropLastGrapheme(s string) string {
+	last := 0
+	g := uniseg.NewGraphemes(s)
+	for g.Next() {
+		last, _ = g.Positions()
+	}
+	return s[:last]
 }

@@ -26,8 +26,17 @@ import (
 // ErrNotSaved means a message was sent but couldn't be saved to history.
 var ErrNotSaved = errors.New("sent, but could not save it to history")
 
-// SendText sends a text message to a chat and saves it to history.
-func SendText(ctx context.Context, client *whatsmeow.Client, store *history.Store, chat, text string) (history.Message, error) {
+// sendExtra fixes the message ID when one is given.
+func sendExtra(id string) []whatsmeow.SendRequestExtra {
+	if id == "" {
+		return nil
+	}
+	return []whatsmeow.SendRequestExtra{{ID: waTypes.MessageID(id)}}
+}
+
+// SendText sends a text message to a chat and saves it to history. id fixes
+// the WhatsApp message ID; empty lets WhatsApp pick one.
+func SendText(ctx context.Context, client *whatsmeow.Client, store *history.Store, chat, text, id string) (history.Message, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return history.Message{}, fmt.Errorf("message is empty")
@@ -39,7 +48,7 @@ func SendText(ctx context.Context, client *whatsmeow.Client, store *history.Stor
 	if err != nil {
 		return history.Message{}, err
 	}
-	resp, err := client.SendMessage(ctx, recipient, &waE2E.Message{Conversation: &text})
+	resp, err := client.SendMessage(ctx, recipient, &waE2E.Message{Conversation: &text}, sendExtra(id)...)
 	if err != nil {
 		return history.Message{}, err
 	}
@@ -63,8 +72,8 @@ func SendText(ctx context.Context, client *whatsmeow.Client, store *history.Stor
 
 // SendFile sends a local file (photos as images, anything else as a
 // document) with an optional caption, and saves it to history.
-func SendFile(ctx context.Context, client *whatsmeow.Client, store *history.Store, chat, path, caption string) (history.Message, error) {
-	result := sendFile(ctx, client, chat, path, strings.TrimSpace(caption))
+func SendFile(ctx context.Context, client *whatsmeow.Client, store *history.Store, chat, path, caption, id string) (history.Message, error) {
+	result := sendFile(ctx, client, chat, path, strings.TrimSpace(caption), id)
 	if result.err != nil {
 		return history.Message{}, result.err
 	}
@@ -92,22 +101,21 @@ func SendFile(ctx context.Context, client *whatsmeow.Client, store *history.Stor
 // SaveIncoming stores a received message, reaction, edit or delete in
 // history. The command line uses it so messages that arrive while it is
 // connected aren't lost: WhatsApp delivers each message to a device once.
-func SaveIncoming(store *history.Store, msg whatsapp.IncomingMessage) error {
+// It reports whether a new message row was inserted, so callers can count
+// unread messages without counting reactions, edits or duplicates.
+func SaveIncoming(store *history.Store, msg whatsapp.IncomingMessage) (bool, error) {
 	if store == nil {
-		return nil
+		return false, nil
 	}
 	switch {
 	case msg.IsReaction:
-		return store.SaveReaction(msg.Chat, msg.TargetID, msg.Sender, msg.Text, msg.Time)
+		return false, store.SaveReaction(msg.Chat, msg.TargetID, msg.Sender, msg.Text, msg.Time)
 	case msg.IsRevoke:
-		_, err := store.MarkDeleted(msg.TargetID)
-		return err
+		return store.MarkDeleted(msg.TargetID)
 	case msg.IsEdit:
-		_, err := store.EditText(msg.TargetID, msg.Text)
-		return err
+		return store.EditText(msg.TargetID, msg.Text)
 	}
-	_, err := store.Save(incomingRecord(msg))
-	return err
+	return store.Save(incomingRecord(msg))
 }
 
 // incomingRecord converts a received message to a history row.
@@ -126,6 +134,10 @@ func incomingRecord(msg whatsapp.IncomingMessage) history.Message {
 		ReplyID:     msg.ReplyID,
 		ReplyText:   msg.ReplyText,
 		ReplySender: msg.ReplySender,
+
+		Forwarded:    msg.Forwarded,
+		PreviewTitle: msg.PreviewTitle,
+		PreviewURL:   msg.PreviewURL,
 	}
 	if record.Timestamp.IsZero() {
 		record.Timestamp = time.Now()
@@ -143,6 +155,17 @@ type externalSentMsg struct {
 // ExternalSent wraps a message sent from the command line for Program.Send.
 func ExternalSent(record history.Message, to string) bubbletea.Msg {
 	return externalSentMsg{record: record, to: to}
+}
+
+// openChatMsg asks the open app to switch to a chat, used by the notification
+// action and the --open startup flag.
+type openChatMsg struct {
+	chat string
+}
+
+// OpenChat wraps a chat key for Program.Send.
+func OpenChat(chat string) bubbletea.Msg {
+	return openChatMsg{chat: chat}
 }
 
 // handleExternalSent shows a message the command line sent through the app.

@@ -24,15 +24,15 @@ func TestDescribe(t *testing.T) {
 		{"empty", &waE2E.Message{}, false, ""},
 		{"location", &waE2E.Message{LocationMessage: &waE2E.LocationMessage{
 			Name: proto.String("Cafe"), DegreesLatitude: proto.Float64(28.6), DegreesLongitude: proto.Float64(77.2),
-		}}, true, "📍 Cafe"},
+		}}, true, "[location] Cafe"},
 		{"poll", &waE2E.Message{PollCreationMessageV3: &waE2E.PollCreationMessage{
 			Name:    proto.String("Lunch?"),
 			Options: []*waE2E.PollCreationMessage_Option{{OptionName: proto.String("Yes")}, {OptionName: proto.String("No")}},
-		}}, true, "📊 Lunch?\n○ Yes\n○ No"},
-		{"contact", &waE2E.Message{ContactMessage: &waE2E.ContactMessage{DisplayName: proto.String("Bob")}}, true, "👤 Contact: Bob"},
-		{"voice note", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: proto.Bool(true), Seconds: proto.Uint32(75)}}, true, "🎤 Voice message · 1:15"},
-		{"photo", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}, true, "📷 Photo"},
-		{"unknown visible", &waE2E.Message{RequestPhoneNumberMessage: &waE2E.RequestPhoneNumberMessage{}}, true, "💬 Message not shown here"},
+		}}, true, "[poll] Lunch?\n- Yes\n- No"},
+		{"contact", &waE2E.Message{ContactMessage: &waE2E.ContactMessage{DisplayName: proto.String("Bob")}}, true, "[contact] Bob"},
+		{"voice note", &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: proto.Bool(true), Seconds: proto.Uint32(75)}}, true, "[voice] · 1:15"},
+		{"photo", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}, true, "[image]"},
+		{"unknown visible", &waE2E.Message{RequestPhoneNumberMessage: &waE2E.RequestPhoneNumberMessage{}}, true, "[unsupported]"},
 	}
 	for _, tt := range tests {
 		c, ok := describe(tt.msg)
@@ -64,7 +64,7 @@ func TestQuoteOf(t *testing.T) {
 		StanzaID:      proto.String("IMG1"),
 		QuotedMessage: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}},
 	}}}
-	if id, text, _ := quoteOf(photo); id != "IMG1" || text != "📷 Photo" {
+	if id, text, _ := quoteOf(photo); id != "IMG1" || text != "[image]" {
 		t.Errorf("image reply: %q, %q", id, text)
 	}
 

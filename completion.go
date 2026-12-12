@@ -119,7 +119,7 @@ _whatsapp_tui() {
     if (( skip )); then skip=0; continue; fi
     case ${words[i]} in
       --dir|-C) [[ -z $cmd ]] && dir=(--dir "${(Q)words[i+1]}"); skip=1 ;;
-      -f|--file) skip=1 ;;
+      -f|--file|-a|--at) skip=1 ;;
       -*) ;;
       *)
         if [[ -z $cmd ]]; then cmd=${words[i]}
@@ -138,6 +138,7 @@ _whatsapp_tui() {
     else
       local -a commands=(
         'send:send a message or file'
+        'schedule:list, cancel and send scheduled messages'
         'completion:print a shell completion script'
         'help:show help'
       )
@@ -148,8 +149,11 @@ _whatsapp_tui() {
 
   case $cmd in
     send)
-      if [[ $PREFIX == -* ]]; then
-        compadd -- --file --help
+      if [[ ${words[CURRENT-1]} == (-a|--at) ]]; then
+        compadd -Q -- '"in 1h"' '"tomorrow 9:00"' '"tonight"'
+        return
+      elif [[ $PREFIX == -* ]]; then
+        compadd -- --file --at --help
       elif (( positional == 0 )); then
         local -a words_ displays
         local line word desc
@@ -176,6 +180,8 @@ _whatsapp_tui() {
           compstate[list]='list force'
         fi
       fi ;;
+    schedule)
+      (( positional == 0 )) && compadd -- list cancel install uninstall run help ;;
     completion)
       if (( positional == 0 )); then compadd -- install uninstall zsh bash fish powershell
       elif (( positional == 1 )) && [[ ${words[CURRENT-1]} == (install|uninstall) ]]; then compadd -- zsh bash fish powershell; fi ;;
@@ -200,7 +206,7 @@ _whatsapp_tui() {
     if (( skip )); then skip=0; continue; fi
     case ${COMP_WORDS[i]} in
       --dir|-C) [[ -z $cmd ]] && dir=(--dir "${COMP_WORDS[i+1]}"); skip=1 ;;
-      -f|--file) skip=1 ;;
+      -f|--file|-a|--at) skip=1 ;;
       -*) ;;
       *) if [[ -z $cmd ]]; then cmd=${COMP_WORDS[i]}; else (( positional++ )); fi ;;
     esac
@@ -212,14 +218,16 @@ _whatsapp_tui() {
   esac
 
   if [[ -z $cmd ]]; then
-    COMPREPLY=($(compgen -W "send completion help --dir --help --version" -- "$cur"))
+    COMPREPLY=($(compgen -W "send schedule completion help --dir --help --version" -- "$cur"))
     return
   fi
 
   case $cmd in
     send)
-      if [[ $cur == -* ]]; then
-        COMPREPLY=($(compgen -W "--file --help" -- "$cur"))
+      if [[ $prev == -a || $prev == --at ]]; then
+        return
+      elif [[ $cur == -* ]]; then
+        COMPREPLY=($(compgen -W "--file --at --help" -- "$cur"))
       elif (( positional == 0 )); then
         local prefix=${cur#[\"\']} line
         COMPREPLY=()
@@ -234,6 +242,8 @@ _whatsapp_tui() {
         done < <("${COMP_WORDS[0]}" "${dir[@]}" __names "$prefix" 2>/dev/null)
         $restore
       fi ;;
+    schedule)
+      (( positional == 0 )) && COMPREPLY=($(compgen -W "list cancel install uninstall run help" -- "$cur")) ;;
     completion)
       if (( positional == 0 )); then COMPREPLY=($(compgen -W "install uninstall zsh bash fish powershell" -- "$cur"))
       elif [[ $prev == install || $prev == uninstall ]]; then COMPREPLY=($(compgen -W "zsh bash fish powershell" -- "$cur")); fi ;;
@@ -256,7 +266,7 @@ function __whatsapp_tui_send_needs_to
             continue
         end
         switch $t
-            case --dir -C -f --file
+            case --dir -C -f --file -a --at
                 set skip 1
             case '-*'
             case send
@@ -284,7 +294,10 @@ end
 
 complete -c whatsapp-tui -f
 complete -c whatsapp-tui -n __fish_use_subcommand -a send -d 'Send a message or file'
+complete -c whatsapp-tui -n __fish_use_subcommand -a schedule -d 'Scheduled messages'
 complete -c whatsapp-tui -n __fish_use_subcommand -a completion -d 'Print a shell completion script'
+complete -c whatsapp-tui -n '__fish_seen_subcommand_from schedule' -a 'list cancel install uninstall run help'
+complete -c whatsapp-tui -n '__fish_seen_subcommand_from send' -s a -l at -x -d 'Send later, e.g. "tomorrow 9:00"'
 complete -c whatsapp-tui -n __fish_use_subcommand -a help -d 'Show help'
 complete -c whatsapp-tui -n __fish_use_subcommand -l dir -s C -r -a '(__fish_complete_directories)' -d 'Data folder'
 complete -c whatsapp-tui -n __whatsapp_tui_send_needs_to -a '(__whatsapp_tui_names)'
@@ -319,7 +332,7 @@ Register-ArgumentCompleter -Native -CommandName @(
         if ($t -eq '--dir' -or $t -eq '-C') {
             if ($cmd -eq '' -and $i + 1 -lt $before.Count) { $dir = @('--dir', $before[$i + 1]) }
             $skip = $true
-        } elseif ($t -eq '-f' -or $t -eq '--file') {
+        } elseif ($t -in '-f', '--file', '-a', '--at') {
             $skip = $true
         } elseif ($t.StartsWith('-')) {
         } elseif ($cmd -eq '') {
@@ -332,17 +345,20 @@ Register-ArgumentCompleter -Native -CommandName @(
     $prev = if ($before.Count -gt 0) { $before[-1] } else { '' }
     # Folders and files: return nothing so PowerShell completes paths itself.
     if ($prev -in '--dir', '-C', '-f', '--file') { return }
+    if ($prev -in '-a', '--at') { return @() }
 
     $prefix = $wordToComplete.Trim('"', "'")
     $choices = @()
     $fixed = $null
 
     if ($cmd -eq '') {
-        $fixed = 'send', 'completion', 'help', '--dir', '--help', '--version'
+        $fixed = 'send', 'schedule', 'completion', 'help', '--dir', '--help', '--version'
     } elseif ($cmd -eq 'completion' -and $positional -eq 0) {
         $fixed = 'install', 'uninstall', 'powershell', 'bash', 'zsh', 'fish'
+    } elseif ($cmd -eq 'schedule' -and $positional -eq 0) {
+        $fixed = 'list', 'cancel', 'install', 'uninstall', 'run', 'help'
     } elseif ($cmd -eq 'send' -and $prefix.StartsWith('-')) {
-        $fixed = '--file', '--help'
+        $fixed = '--file', '--at', '--help'
     } elseif ($cmd -eq 'send' -and $positional -eq 0) {
         # The names are UTF-8 (emoji, other scripts); read them as such.
         $encoding = [Console]::OutputEncoding
