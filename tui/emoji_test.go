@@ -43,6 +43,29 @@ func TestEmojiDataLoads(t *testing.T) {
 	}
 }
 
+// TestEmojiDataCRLF guards against a Windows checkout rewriting the embedded
+// table's line endings (core.autocrlf), which used to leave every tab empty.
+func TestEmojiDataCRLF(t *testing.T) {
+	crlf := strings.ReplaceAll(strings.ReplaceAll(emojiData, "\r\n", "\n"), "\n", "\r\n")
+	tabs := parseEmojiTabs(crlf)
+	if len(tabs) != len(emojiTabs) {
+		t.Fatalf("tabs = %d, want %d", len(tabs), len(emojiTabs))
+	}
+	for i, tab := range tabs {
+		if i > 0 && len(tab.items) == 0 {
+			t.Errorf("tab %s is empty with CRLF data", tab.title)
+		}
+		if len(tab.items) != len(emojiTabs[i].items) {
+			t.Errorf("tab %s has %d items, want %d", tab.title, len(tab.items), len(emojiTabs[i].items))
+		}
+		for _, e := range tab.items {
+			if strings.ContainsAny(e.name, "\r\n") {
+				t.Fatalf("bad name %q", e.name)
+			}
+		}
+	}
+}
+
 func TestSearchEmoji(t *testing.T) {
 	if got := searchEmoji("thumbs up"); len(got) == 0 || got[0].char != "👍" {
 		t.Errorf("thumbs up -> %v", got)

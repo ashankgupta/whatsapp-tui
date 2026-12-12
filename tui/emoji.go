@@ -45,6 +45,13 @@ var emojiAll = func() []emojiEntry {
 }()
 
 func loadEmojiTabs() []emojiCategory {
+	return parseEmojiTabs(emojiData)
+}
+
+// parseEmojiTabs reads the generated table. Trailing carriage returns are
+// dropped so a checkout with CRLF line endings (Windows, core.autocrlf) still
+// matches group titles and keeps names clean.
+func parseEmojiTabs(data string) []emojiCategory {
 	tabs := []emojiCategory{
 		{icon: "🕘", title: "Recent"},
 		{icon: "😀", title: "Smileys & People"},
@@ -61,7 +68,8 @@ func loadEmojiTabs() []emojiCategory {
 		index[tab.title] = i
 	}
 	current := -1
-	for _, line := range strings.Split(emojiData, "\n") {
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		if group, ok := strings.CutPrefix(line, "# group "); ok {
 			if i, found := index[group]; found {
 				current = i
