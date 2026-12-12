@@ -59,15 +59,15 @@ func describe(m *waE2E.Message) (c content, ok bool) {
 
 	switch {
 	case m.GetImageMessage() != nil:
-		return media("image", m.GetImageMessage().GetCaption(), "📷 Photo"), true
+		return media("image", m.GetImageMessage().GetCaption(), "[image]"), true
 	case m.GetVideoMessage() != nil:
-		return media("video", m.GetVideoMessage().GetCaption(), "🎥 Video"), true
+		return media("video", m.GetVideoMessage().GetCaption(), "[video]"), true
 	case m.GetPtvMessage() != nil:
-		return media("video", "", "🎥 Video message"), true
+		return media("video", "", "[video message]"), true
 	case m.GetAudioMessage() != nil:
-		label := "🎵 Audio"
+		label := "[audio]"
 		if m.GetAudioMessage().GetPTT() {
-			label = "🎤 Voice message"
+			label = "[voice]"
 		}
 		if secs := m.GetAudioMessage().GetSeconds(); secs > 0 {
 			label += fmt.Sprintf(" · %d:%02d", secs/60, secs%60)
@@ -75,32 +75,32 @@ func describe(m *waE2E.Message) (c content, ok bool) {
 		return media("audio", "", label), true
 	case m.GetDocumentMessage() != nil:
 		doc := m.GetDocumentMessage()
-		label := "📄 Document"
+		label := "[file]"
 		if doc.GetFileName() != "" {
-			label = "📄 " + doc.GetFileName()
+			label = "[file] " + doc.GetFileName()
 		}
 		c := media("document", doc.GetCaption(), label)
 		c.mediaName = doc.GetFileName()
 		return c, true
 	case m.GetStickerMessage() != nil:
-		return media("sticker", "", "🧩 Sticker"), true
+		return media("sticker", "", "[sticker]"), true
 
 	case m.GetLocationMessage() != nil:
 		loc := m.GetLocationMessage()
 		return content{text: joinLines(
-			"📍 "+firstNonEmpty(loc.GetName(), "Location"),
+			"[location] "+firstNonEmpty(loc.GetName(), "Location"),
 			loc.GetAddress(),
 			mapsLink(loc.GetDegreesLatitude(), loc.GetDegreesLongitude()),
 		)}, true
 	case m.GetLiveLocationMessage() != nil:
 		loc := m.GetLiveLocationMessage()
 		return content{text: joinLines(
-			"📍 Live location",
+			"[location] Live",
 			loc.GetCaption(),
 			mapsLink(loc.GetDegreesLatitude(), loc.GetDegreesLongitude()),
 		)}, true
 	case m.GetContactMessage() != nil:
-		return content{text: "👤 Contact: " + firstNonEmpty(m.GetContactMessage().GetDisplayName(), "shared contact")}, true
+		return content{text: "[contact] " + firstNonEmpty(m.GetContactMessage().GetDisplayName(), "shared contact")}, true
 	case m.GetContactsArrayMessage() != nil:
 		arr := m.GetContactsArrayMessage()
 		names := make([]string, 0, len(arr.GetContacts()))
@@ -109,60 +109,60 @@ func describe(m *waE2E.Message) (c content, ok bool) {
 				names = append(names, name)
 			}
 		}
-		return content{text: fmt.Sprintf("👤 %d contacts: %s", len(arr.GetContacts()), strings.Join(names, ", "))}, true
+		return content{text: fmt.Sprintf("[contacts] %d: %s", len(arr.GetContacts()), strings.Join(names, ", "))}, true
 	case poll(m) != nil:
 		p := poll(m)
-		lines := []string{"📊 " + firstNonEmpty(p.GetName(), "Poll")}
+		lines := []string{"[poll] " + firstNonEmpty(p.GetName(), "Poll")}
 		for _, option := range p.GetOptions() {
-			lines = append(lines, "○ "+option.GetOptionName())
+			lines = append(lines, "- "+option.GetOptionName())
 		}
 		return content{text: strings.Join(lines, "\n")}, true
 	case m.GetEventMessage() != nil:
 		ev := m.GetEventMessage()
-		title := "📅 " + firstNonEmpty(ev.GetName(), "Event")
+		title := "[event] " + firstNonEmpty(ev.GetName(), "Event")
 		if ev.GetIsCanceled() {
 			title += " (cancelled)"
 		}
 		return content{text: joinLines(title, ev.GetDescription(), ev.GetLocation().GetName())}, true
 	case m.GetGroupInviteMessage() != nil:
 		inv := m.GetGroupInviteMessage()
-		return content{text: joinLines("👥 Group invite: "+firstNonEmpty(inv.GetGroupName(), "group"), inv.GetCaption())}, true
+		return content{text: joinLines("[invite] "+firstNonEmpty(inv.GetGroupName(), "group"), inv.GetCaption())}, true
 	case m.GetCallLogMesssage() != nil:
 		if m.GetCallLogMesssage().GetIsVideo() {
-			return content{text: "📹 Video call"}, true
+			return content{text: "[call] Video"}, true
 		}
-		return content{text: "📞 Voice call"}, true
+		return content{text: "[call] Voice"}, true
 	case m.GetScheduledCallCreationMessage() != nil:
-		return content{text: "📞 Scheduled call: " + m.GetScheduledCallCreationMessage().GetTitle()}, true
+		return content{text: "[call] Scheduled: " + m.GetScheduledCallCreationMessage().GetTitle()}, true
 
 	// Business messages with buttons and menus.
 	case m.GetButtonsMessage() != nil:
-		return textOr(m.GetButtonsMessage().GetContentText(), "💬 Message with buttons"), true
+		return textOr(m.GetButtonsMessage().GetContentText(), "Message with buttons"), true
 	case m.GetTemplateMessage() != nil:
 		t := m.GetTemplateMessage()
 		return textOr(firstNonEmpty(
 			t.GetHydratedTemplate().GetHydratedContentText(),
 			t.GetHydratedFourRowTemplate().GetHydratedContentText(),
-		), "💬 Business message"), true
+		), "Business message"), true
 	case m.GetListMessage() != nil:
 		l := m.GetListMessage()
-		return textOr(joinLines(l.GetTitle(), l.GetDescription()), "💬 List message"), true
+		return textOr(joinLines(l.GetTitle(), l.GetDescription()), "List message"), true
 	case m.GetInteractiveMessage() != nil:
-		return textOr(m.GetInteractiveMessage().GetBody().GetText(), "💬 Interactive message"), true
+		return textOr(m.GetInteractiveMessage().GetBody().GetText(), "Interactive message"), true
 	case m.GetButtonsResponseMessage() != nil:
-		return textOr(m.GetButtonsResponseMessage().GetSelectedDisplayText(), "💬 Button reply"), true
+		return textOr(m.GetButtonsResponseMessage().GetSelectedDisplayText(), "Button reply"), true
 	case m.GetTemplateButtonReplyMessage() != nil:
-		return textOr(m.GetTemplateButtonReplyMessage().GetSelectedDisplayText(), "💬 Button reply"), true
+		return textOr(m.GetTemplateButtonReplyMessage().GetSelectedDisplayText(), "Button reply"), true
 	case m.GetListResponseMessage() != nil:
-		return textOr(m.GetListResponseMessage().GetTitle(), "💬 List reply"), true
+		return textOr(m.GetListResponseMessage().GetTitle(), "List reply"), true
 	case m.GetInteractiveResponseMessage() != nil:
-		return textOr(m.GetInteractiveResponseMessage().GetBody().GetText(), "💬 Reply"), true
+		return textOr(m.GetInteractiveResponseMessage().GetBody().GetText(), "Reply"), true
 	case m.GetProductMessage() != nil:
-		return textOr(m.GetProductMessage().GetProduct().GetTitle(), "🛍️ Product"), true
+		return textOr(m.GetProductMessage().GetProduct().GetTitle(), "[product]"), true
 	case m.GetOrderMessage() != nil:
-		return content{text: "🛒 Order"}, true
+		return content{text: "[order]"}, true
 	case m.GetSendPaymentMessage() != nil, m.GetRequestPaymentMessage() != nil, m.GetPaymentInviteMessage() != nil:
-		return content{text: "💳 Payment"}, true
+		return content{text: "[payment]"}, true
 	}
 
 	// Anything else that only carries hidden parts is skipped; real messages
@@ -171,7 +171,7 @@ func describe(m *waE2E.Message) (c content, ok bool) {
 	if len(fields) == 0 {
 		return c, false
 	}
-	return content{text: "💬 Message not shown here — open WhatsApp on your phone to see it"}, true
+	return content{text: "[unsupported] Open WhatsApp on your phone to see this message"}, true
 }
 
 // setFields lists the visible parts a message carries.
@@ -249,6 +249,27 @@ func joinLines(lines ...string) string {
 // for it and the phone number (or JID) of its sender. All are empty when the
 // message is not a reply.
 func quoteOf(m *waE2E.Message) (id, text, sender string) {
+	info := contextInfoOf(m)
+	id = info.GetStanzaID()
+	if id == "" {
+		return "", "", ""
+	}
+	if c, ok := describe(info.GetQuotedMessage()); ok {
+		text = c.text
+	}
+	sender = info.GetParticipant()
+	if user, _, found := strings.Cut(sender, "@"); found {
+		// Drop the device part ("123:4@s.whatsapp.net") but keep other servers' JIDs intact.
+		if strings.HasSuffix(sender, "@s.whatsapp.net") {
+			sender, _, _ = strings.Cut(user, ":")
+		}
+	}
+	return id, text, sender
+}
+
+// contextInfoOf returns the ContextInfo of whichever kind of message m is:
+// replies, forwards and mentions all live there.
+func contextInfoOf(m *waE2E.Message) *waE2E.ContextInfo {
 	var info *waE2E.ContextInfo
 	switch {
 	case m.GetExtendedTextMessage() != nil:
@@ -267,20 +288,31 @@ func quoteOf(m *waE2E.Message) (id, text, sender string) {
 		info = m.GetLocationMessage().GetContextInfo()
 	case m.GetContactMessage() != nil:
 		info = m.GetContactMessage().GetContextInfo()
+	case m.GetPollCreationMessage() != nil:
+		info = m.GetPollCreationMessage().GetContextInfo()
+	case m.GetPollCreationMessageV3() != nil:
+		info = m.GetPollCreationMessageV3().GetContextInfo()
 	}
-	id = info.GetStanzaID()
-	if id == "" {
-		return "", "", ""
+	return info
+}
+
+// IsForwarded reports whether WhatsApp marks m as forwarded.
+func IsForwarded(m *waE2E.Message) bool {
+	return contextInfoOf(m).GetIsForwarded()
+}
+
+// linkPreviewOf returns the title and link of a text message's link
+// preview, or empty strings when it has none.
+func linkPreviewOf(m *waE2E.Message) (title, link string) {
+	ext := m.GetExtendedTextMessage()
+	if ext == nil || ext.GetTitle() == "" {
+		return "", ""
 	}
-	if c, ok := describe(info.GetQuotedMessage()); ok {
-		text = c.text
-	}
-	sender = info.GetParticipant()
-	if user, _, found := strings.Cut(sender, "@"); found {
-		// Drop the device part ("123:4@s.whatsapp.net") but keep other servers' JIDs intact.
-		if strings.HasSuffix(sender, "@s.whatsapp.net") {
-			sender, _, _ = strings.Cut(user, ":")
-		}
-	}
-	return id, text, sender
+	return strings.TrimSpace(ext.GetTitle()), ext.GetMatchedText()
+}
+
+// Describe returns the transcript text for a message, as stored in history.
+func Describe(m *waE2E.Message) string {
+	c, _ := describe(m)
+	return c.text
 }

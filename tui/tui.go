@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"whatsapp-tui/history"
 
@@ -11,27 +12,44 @@ import (
 
 func (m Model) Init() bubbletea.Cmd {
 	return bubbletea.Batch(m.waitForIncoming(), m.waitForCall(), m.waitForArchive(),
-		m.waitForNames(), m.loadPeopleNamesCmd(), m.fetchGroupNamesCmd())
+		m.waitForRead(), m.waitForNames(), m.waitForSettings(), m.waitForReceipts(),
+		m.loadPeopleNamesCmd(), m.fetchGroupNamesCmd(),
+		bubbletea.Tick(3*time.Second, func(time.Time) bubbletea.Msg { return scheduleTickMsg{} }))
 }
 
 func (m Model) View() string {
+	if m.help != nil {
+		// Images are not placed under the card: Sixel pixels would cover it.
+		return m.overlayHelp(m.screenView())
+	}
+	if m.step == 1 {
+		return m.placeSixels(m.viewChat())
+	}
+	return m.screenView()
+}
+
+func (m Model) screenView() string {
 	switch m.step {
 	case 0:
 		return m.viewContacts()
 	case 1:
-		return m.placeSixels(m.viewChat())
+		return m.viewChat()
 	case 3:
 		return m.viewChats()
+	case stepScheduled:
+		return m.viewScheduled()
 	}
 	return ""
 }
 
 // viewSections stacks header, optional call banner and body, then pins the
-// footer to the last terminal line.
+// footer to the last terminal line. Every section fills the terminal width.
 func (m Model) viewSections(header, footer string, sections ...string) string {
 	parts := []string{header}
+	headerLines := strings.Count(header, "\n") + 1
 	if m.activeCall != nil {
-		parts = append(parts, m.renderCallBanner(), "")
+		parts = append(parts, m.renderCallBanner(), withBackground(strings.Repeat(" ", max(1, m.terminalWidth)), colorOnAccent, m.terminalWidth))
+		headerLines += 2
 	}
 	parts = append(parts, sections...)
 	lines := strings.Split(strings.Join(parts, "\n"), "\n")
@@ -59,6 +77,8 @@ func (m Model) viewSections(header, footer string, sections ...string) string {
 			lines = append(lines, "")
 		}
 	}
+	bodyStart := min(headerLines, len(lines))
+	lines = append(lines[:bodyStart:bodyStart], m.frameBody(lines[bodyStart:])...)
 	if status := m.renderStatusLine(); status != "" {
 		lines = append(lines, status)
 	}
@@ -66,9 +86,9 @@ func (m Model) viewSections(header, footer string, sections ...string) string {
 }
 
 func (m Model) viewContacts() string {
-	header := m.renderBar(
+	header := m.renderHeader(
 		brandStyle.Render("◆ WhatsApp"),
-		accentStyle.Render("●")+" "+secondaryStyle.Render("Online"),
+		m.connectionPill(),
 	)
 	count := fmt.Sprintf("%d", len(m.filteredContacts))
 	if len(m.filteredContacts) != len(m.contacts) {
@@ -77,7 +97,7 @@ func (m Model) viewContacts() string {
 
 	return m.viewSections(
 		header,
-		m.renderFooter("↑↓  Navigate  •  Enter  Open chat  •  ^N  New contact  •  ^E  Edit  •  ^X  Delete  •  Tab  Recent  •  ^O  WhatsApp  •  q  Quit"),
+		m.renderFooter("↑↓  Navigate  •  Enter  Open chat  •  /new  New contact  •  /name  Edit  •  /delete  Delete  •  Tab  Recent  •  /open  WhatsApp  •  /help  Commands  •  q  Quit"),
 		"",
 		m.renderSearch(),
 		"",
@@ -87,39 +107,84 @@ func (m Model) viewContacts() string {
 }
 
 func (m Model) viewChat() string {
-	hints := "Enter  Send  •  ^N  New line  •  ^A  Reply/Edit/Delete  •  ^F  Attach  •  ^T  Voice  •  ^P  Play  •  ^S  Save  •  ^R  React  •  ^E  Contact  •  Esc  Back"
+	hints := "Enter  Send  ·  /help  Commands  ·  ^E  Emoji  ·  Tab  Recents  ·  ^N  New line  ·  Esc  Back"
 	if m.savingMedia {
 		hints = "↑↓  Select  •  Enter  Save to downloads/  •  Esc  Cancel"
 	} else if m.reacting {
-		hints = "↑↓  Select message  •  1-6  React  •  Esc  Cancel"
+		hints = "↑↓  Select message  •  1-6  React  •  +  More emoji  •  Esc  Cancel"
 	} else if m.acting {
-		hints = "↑↓  Select message  •  r  Reply  •  e  Edit  •  d  Delete  •  Esc  Cancel"
+		hints = "↑↓  Select message  •  r  Reply  •  f  Forward  •  c  Copy  •  s  Star  •  i  Info  •  e  Edit  •  d  Delete  •  Esc  Cancel"
 		if m.confirmDelete {
 			hints = "y  Delete for everyone  •  any other key  Cancel"
 		}
 	} else if m.editing != nil {
 		hints = "Enter  Save edit  •  Esc  Cancel edit"
 	} else if m.replyTo != nil {
-		hints = "Enter  Send reply  •  Esc  Cancel reply  •  ^A  Message actions"
+		hints = "Enter  Send reply  •  Esc  Cancel reply  •  /act  Message actions"
 	}
 	if m.attaching {
-		hints = "Enter  Send file  •  ^U  Clear  •  Esc  Cancel"
+		hints = "↑↓  Select  •  Enter  Open / Send  •  Tab  Mark  •  ←  Up  •  Type  Filter  •  Esc  Cancel"
 	}
 	switch {
+	case m.whenPrompt:
+		hints = "Enter  Schedule  •  ^U  Clear  •  Esc  Cancel"
 	case m.recorder != nil:
 		hints = "Enter  Send voice message  •  Esc  Discard"
 	case m.choosingAudio:
 		hints = "↑↓  Select voice message or video  •  Enter  Play  •  Esc  Cancel"
+	}
+	if len(m.pendingFiles) > 0 {
+		hints = "Type  Caption  •  Enter  Send  •  Esc  Cancel"
+	}
+	if len(m.slashCandidates()) > 0 {
+		hints = "↑↓  Choose command  •  Enter  Run  •  Tab  Complete  •  Esc  Hide  •  F1  All commands"
+	}
+	if len(m.mentionCandidates()) > 0 {
+		hints = "↑↓  Choose  •  Tab / Enter  Mention  •  Esc  Hide list"
+	}
+	if m.info != nil {
+		hints = "↑↓  Scroll  •  Esc  Close"
+	}
+	if m.gallery != nil {
+		hints = "←↑↓→  Move  •  Tab  Media / Docs / Audio  •  Enter  Open  •  d  Download  •  g  Show in chat  •  Esc  Close"
+	}
+	if m.forward != nil {
+		hints = "↑↓  Select  •  Space  Mark (up to 5)  •  Enter  Forward  •  Type  Search  •  Esc  Cancel"
+	}
+	if m.finding {
+		hints = "↑↓  Older / newer match  •  Enter  Stay here  •  Esc  Back"
+	}
+	if m.emojiPick != nil {
+		verb := "Insert"
+		if m.emojiPick.reaction {
+			verb = "React"
+		}
+		hints = "←↑↓→  Move  •  Enter  " + verb + "  •  Tab  Category  •  Type  Search  •  Esc  Close"
+	}
+	if m.docChoice != nil {
+		hints = "↑↓  Choose  •  Enter  Confirm  •  d  Download  •  o  Open  •  Esc  Cancel"
 	}
 	input := m.renderInput()
 	if m.form != nil {
 		input = m.renderForm()
 	}
 	sections := []string{"", m.renderChatMessages(), ""}
-	if banner := m.renderComposerBanner(); banner != "" && !m.selecting() {
-		sections = append(sections, banner)
-	} else if banner != "" {
-		sections = append(sections, "")
+	var banner string
+	switch {
+	case m.whenPrompt:
+		banner = m.renderWhenPrompt()
+	default:
+		banner = m.renderComposerBanner()
+		if banner == "" {
+			banner = m.renderScheduledBanner()
+		}
+	}
+	if banner != "" {
+		if m.selecting() {
+			sections = append(sections, "")
+		} else {
+			sections = append(sections, banner)
+		}
 	}
 	return m.viewSections(m.renderChatHeader(), m.renderFooter(hints), append(sections, input)...)
 }
@@ -127,11 +192,11 @@ func (m Model) viewChat() string {
 func (m Model) viewChats() string {
 	title, label := "Recent chats", "CHATS"
 	count := fmt.Sprintf("%d", len(m.chatList))
-	footer := "↑↓  Navigate  •  Enter  Open  •  s  Save contact  •  a  Archive  •  v  Archived  •  Tab  Contacts  •  ^O  WhatsApp  •  q  Quit"
-	footer = "/  Search  •  " + footer
+	footer := "↑↓  Navigate  •  Enter  Open  •  s  Save contact  •  a  Archive  •  p  Pin  •  m  Mute  •  v  Archived  •  Tab  Contacts  •  /open  WhatsApp  •  q  Quit"
+	footer = "/  Search or command  •  " + footer
 	switch {
 	case m.chatSearching:
-		footer = "Type to search  •  ↑↓  Navigate  •  Enter  Open  •  ^U  Clear  •  Esc  Close search"
+		footer = "Type or /command  •  ↑↓  Navigate  •  Enter  Open  •  ^U  Clear  •  Esc  Close search"
 		label, count = "RESULTS", fmt.Sprintf("%d", len(m.chatList))
 	case m.chatSearch != "":
 		label, count = "RESULTS", fmt.Sprintf("%d", len(m.chatList))
@@ -142,9 +207,9 @@ func (m Model) viewChats() string {
 		count = fmt.Sprintf("%d  ·  %d archived", len(m.chatList), m.archivedCount)
 	}
 
-	header := m.renderBar(
+	header := m.renderHeader(
 		brandStyle.Render("◆ WhatsApp")+mutedStyle.Render("  /  ")+titleStyle.Render(title),
-		keyStyle.Render("Tab")+mutedStyle.Render(" contacts"),
+		m.connectionPill()+"  "+keyStyle.Render("Tab")+mutedStyle.Render(" contacts"),
 	)
 	return m.viewSections(
 		header,

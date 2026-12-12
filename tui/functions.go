@@ -33,12 +33,13 @@ func (m Model) callBannerLines() int {
 // selecting reports whether a message picker (react or message actions) is
 // open. The chat is then pinned to the picked message, not the bottom.
 func (m Model) selecting() bool {
-	return m.reacting || m.acting
+	return m.reacting || m.acting || m.finding
 }
 
-// composerLines is the height of the "Replying to…" / "Editing" line above the input.
+// composerLines is the height of the banner line above the input: reply,
+// edit, the "when?" prompt, or the scheduled-message note.
 func (m Model) composerLines() int {
-	if m.replyTo != nil || m.editing != nil {
+	if m.replyTo != nil || m.editing != nil || m.whenPrompt || len(m.chatScheduled) > 0 || len(m.pendingFiles) > 0 {
 		return 1
 	}
 	return 0
@@ -184,8 +185,8 @@ func (m Model) messageHeight(i int) int {
 }
 
 // openChat loads the conversation history and switches to the chat view.
-func (m *Model) openChat(chatJID string) {
-	if m.step == 3 {
+func (m *Model) openChat(chatJID string) bubbletea.Cmd {
+	if m.step == 3 || (m.step == stepScheduled && m.schedReturn == 3) {
 		m.returnStep = 3
 	} else {
 		m.returnStep = 0
@@ -194,6 +195,8 @@ func (m *Model) openChat(chatJID string) {
 	m.chatMessages = nil
 	m.chatScroll = 0
 	m.statusMessage = ""
+	m.docChoice = nil
+	m.openAfterSave = false
 	m.reacting = false
 	m.acting = false
 	m.confirmDelete = false
@@ -202,8 +205,17 @@ func (m *Model) openChat(chatJID string) {
 	m.reactionScroll = 0
 	m.attaching = false
 	m.attachInput = ""
+	m.filePick, m.pickFocus = nil, ""
+	m.emojiPick = nil
+	m.finding, m.findQuery, m.findMatches = false, "", nil
+	m.info = nil
+	m.forward = nil
+	m.gallery = nil
+	m.pendingFiles = nil
+	m.mention, m.draftMentions = mentionState{}, nil
 	m.messageLines = []string{""}
 	m.currentLine = 0
+	m.whenPrompt, m.whenInput, m.reschedID = false, "", 0
 
 	if m.store != nil {
 		messages, err := m.store.Messages(chatJID, 500)
@@ -214,9 +226,15 @@ func (m *Model) openChat(chatJID string) {
 		}
 	}
 
-	m.chatScroll = m.maxChatScroll()
 	m.step = 1
-	delete(m.unread, chatJID)
+	m.reloadScheduled()
+	m.chatScroll = m.maxChatScroll()
+	read := bubbletea.Batch(m.markReadCmd(chatJID, m.chatMessages, 0), m.queueMissingImages())
+	if _, cached := m.groups[chatJID]; isGroupKey(chatJID) && !cached && m.client != nil {
+		// Members, for @mentions and for showing mentions by name.
+		return bubbletea.Batch(read, m.fetchGroupCmd(chatJID))
+	}
+	return read
 }
 
 // refreshConversations reloads the chat list from the history store.
@@ -248,6 +266,7 @@ func (m *Model) refreshConversations() {
 			m.chatList = append(m.chatList, c)
 		}
 	}
+	m.sortPinnedFirst(m.chatList)
 	if m.convSelected >= len(m.chatList) {
 		m.convSelected = len(m.chatList) - 1
 	}
@@ -291,12 +310,15 @@ func (m *Model) handleChatSearchKey(msg bubbletea.KeyMsg) (bubbletea.Cmd, bool) 
 	case bubbletea.KeyEsc:
 		m.stopChatSearch()
 	case bubbletea.KeyEnter:
+		if cmd, handled := m.runCommand(m.commandText()); handled {
+			return cmd, true
+		}
 		if len(m.chatList) == 0 || m.convSelected >= len(m.chatList) {
 			return nil, true
 		}
 		chat := m.chatList[m.convSelected].ChatJID
 		m.stopChatSearch()
-		m.openChat(chat)
+		return m.openChat(chat), true
 	case bubbletea.KeyBackspace:
 		if r := []rune(m.chatSearch); len(r) > 0 {
 			m.setChatSearch(string(r[:len(r)-1]))
@@ -323,6 +345,9 @@ type sendMessageResult struct {
 	replyID     string
 	replyText   string
 	replySender string
+
+	previewTitle string
+	previewURL   string
 }
 
 // recipientJID builds the destination JID for the active chat.
@@ -361,16 +386,29 @@ func (m Model) sendMessageCmd() bubbletea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
+		mentions := m.captionMentions(text)
+		text = m.expandMentions(text)
 		out := &waE2E.Message{Conversation: &text}
 		result := sendMessageResult{text: text, chatJID: m.activeChat}
+		var info *waE2E.ContextInfo
 		if reply != nil {
 			result.replyID = reply.WaID
 			result.replyText = quoteSnippet(reply.Text)
 			result.replySender = m.quoteSenderKey(*reply)
-			out = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-				Text:        &text,
-				ContextInfo: m.quoteContext(result.replyID, result.replySender, result.replyText),
-			}}
+			info = m.quoteContext(result.replyID, result.replySender, result.replyText)
+		}
+		if len(mentions) > 0 {
+			if info == nil {
+				info = &waE2E.ContextInfo{}
+			}
+			info.MentionedJID = mentions
+		}
+		preview := linkPreviewFor(ctx, text)
+		if info != nil || preview != nil {
+			ext := &waE2E.ExtendedTextMessage{Text: &text, ContextInfo: info}
+			preview.apply(ext)
+			out = &waE2E.Message{ExtendedTextMessage: ext}
+			result.previewTitle, result.previewURL = preview.title(), preview.link()
 		}
 
 		resp, err := m.client.SendMessage(ctx, recipient, out)
@@ -497,20 +535,6 @@ func (m *Model) applyEdit(chatJID, targetID, text string, deleted bool) {
 		}
 		return
 	}
-}
-
-// reactionTargetPreview describes the message currently selected for reacting.
-func (m Model) reactionTargetPreview() string {
-	if m.reactionTarget < 0 || m.reactionTarget >= len(m.chatMessages) {
-		return "no message"
-	}
-	msg := m.chatMessages[m.reactionTarget]
-	who := "You"
-	if !msg.FromMe {
-		who = m.senderName(msg)
-	}
-	text := strings.ReplaceAll(msg.Text, "\n", " ")
-	return who + ": " + truncate(text, 28)
 }
 
 // reactionResult is delivered back to Update after a reaction attempt.

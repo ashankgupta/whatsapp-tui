@@ -1,0 +1,5 @@
+# Data read at build time by //go:embed must keep its exact bytes. With
+# core.autocrlf (the default on Windows), git would otherwise check this file
+# out with CRLF and the emoji picker's parser would see "Smileys & People\r"
+# as a group name, leaving every tab empty.
+tui/emoji_data.txt -text

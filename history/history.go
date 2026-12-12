@@ -29,6 +29,11 @@ type Message struct {
 	ReplyText   string
 	ReplySender string
 	Edited      bool
+
+	Starred      bool   // starred on this account (synced with the phone)
+	Forwarded    bool   // sent as a forwarded copy
+	PreviewTitle string // link preview: page title
+	PreviewURL   string // link preview: the link it describes
 }
 
 // Conversation is the latest message of a chat, used for the chat list.
@@ -84,7 +89,7 @@ CREATE TABLE IF NOT EXISTS chat_names (
 	updated  INTEGER NOT NULL
 );
 `
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + scheduledSchema + prefsSchema + receiptsSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -102,6 +107,10 @@ CREATE TABLE IF NOT EXISTS chat_names (
 		{"reply_text", "TEXT NOT NULL DEFAULT ''"},
 		{"reply_sender", "TEXT NOT NULL DEFAULT ''"},
 		{"edited", "INTEGER NOT NULL DEFAULT 0"},
+		{"starred", "INTEGER NOT NULL DEFAULT 0"},
+		{"forwarded", "INTEGER NOT NULL DEFAULT 0"},
+		{"preview_title", "TEXT NOT NULL DEFAULT ''"},
+		{"preview_url", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := ensureColumn(db, "messages", column.name, column.ddl); err != nil {
 			db.Close()
@@ -256,11 +265,12 @@ func (s *Store) Save(m Message) (bool, error) {
 	res, err := s.db.Exec(
 		`INSERT OR IGNORE INTO messages
 		 (chat_jid, sender_jid, from_me, text, timestamp, wa_id, media_type, media_path, media_name, media_raw,
-		  reply_id, reply_text, reply_sender)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		  reply_id, reply_text, reply_sender, starred, forwarded, preview_title, preview_url)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ChatJID, m.SenderJID, boolToInt(m.FromMe), m.Text, m.Timestamp.Unix(), waID,
 		m.MediaType, m.MediaPath, m.MediaName, m.MediaRaw,
 		m.ReplyID, m.ReplyText, m.ReplySender,
+		boolToInt(m.Starred), boolToInt(m.Forwarded), m.PreviewTitle, m.PreviewURL,
 	)
 	if err != nil {
 		return false, err
@@ -273,17 +283,59 @@ func (s *Store) Save(m Message) (bool, error) {
 	return n > 0, nil
 }
 
+// messageColumns is the column list scanned by scanMessages.
+const messageColumns = `id, chat_jid, sender_jid, from_me, text, timestamp, COALESCE(wa_id, ''),
+	COALESCE(media_type, ''), COALESCE(media_path, ''), COALESCE(media_name, ''), media_raw,
+	COALESCE(reply_id, ''), COALESCE(reply_text, ''), COALESCE(reply_sender, ''), COALESCE(edited, 0),
+	COALESCE(starred, 0), COALESCE(forwarded, 0), COALESCE(preview_title, ''), COALESCE(preview_url, '')`
+
+func scanMessages(rows *sql.Rows) ([]Message, error) {
+	defer rows.Close()
+	var messages []Message
+	for rows.Next() {
+		var (
+			m                                  Message
+			fromMe, edited, starred, forwarded int
+			unixSec                            int64
+		)
+		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderJID, &fromMe, &m.Text, &unixSec, &m.WaID,
+			&m.MediaType, &m.MediaPath, &m.MediaName, &m.MediaRaw,
+			&m.ReplyID, &m.ReplyText, &m.ReplySender, &edited,
+			&starred, &forwarded, &m.PreviewTitle, &m.PreviewURL); err != nil {
+			return nil, err
+		}
+		m.FromMe = fromMe != 0
+		m.Edited = edited != 0
+		m.Starred = starred != 0
+		m.Forwarded = forwarded != 0
+		m.Timestamp = time.Unix(unixSec, 0)
+		messages = append(messages, m)
+	}
+	return messages, rows.Err()
+}
+
+// withReactions attaches each message's reactions.
+func (s *Store) withReactions(chatJID string, messages []Message) []Message {
+	reactions, err := s.Reactions(chatJID)
+	if err != nil {
+		return messages
+	}
+	for i := range messages {
+		if r, ok := reactions[messages[i].WaID]; ok {
+			messages[i].Reactions = r
+		}
+	}
+	return messages
+}
+
 // Messages returns up to limit of the most recent messages for a chat in
 // chronological order.
 func (s *Store) Messages(chatJID string, limit int) ([]Message, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-
 	rows, err := s.db.Query(
-		`SELECT id, chat_jid, sender_jid, from_me, text, timestamp, COALESCE(wa_id, ''),
-		        COALESCE(media_type, ''), COALESCE(media_path, ''), COALESCE(media_name, ''), media_raw,
-		        COALESCE(reply_id, ''), COALESCE(reply_text, ''), COALESCE(reply_sender, ''), COALESCE(edited, 0)
+		`SELECT `+messageColumns+`
 		 FROM (
 			 SELECT * FROM messages
 			 WHERE chat_jid = ?
@@ -296,40 +348,45 @@ func (s *Store) Messages(chatJID string, limit int) ([]Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var messages []Message
-	for rows.Next() {
-		var (
-			m       Message
-			fromMe  int
-			edited  int
-			unixSec int64
-		)
-		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderJID, &fromMe, &m.Text, &unixSec, &m.WaID,
-			&m.MediaType, &m.MediaPath, &m.MediaName, &m.MediaRaw,
-			&m.ReplyID, &m.ReplyText, &m.ReplySender, &edited); err != nil {
-			return nil, err
-		}
-		m.FromMe = fromMe != 0
-		m.Edited = edited != 0
-		m.Timestamp = time.Unix(unixSec, 0)
-		messages = append(messages, m)
-	}
-	if err := rows.Err(); err != nil {
+	messages, err := scanMessages(rows)
+	if err != nil {
 		return nil, err
 	}
+	return s.withReactions(chatJID, messages), nil
+}
 
-	reactions, err := s.Reactions(chatJID)
+// AllMessages returns every message of a chat in chronological order.
+func (s *Store) AllMessages(chatJID string) ([]Message, error) {
+	rows, err := s.db.Query(
+		`SELECT `+messageColumns+` FROM messages WHERE chat_jid = ? ORDER BY timestamp ASC, id ASC`, chatJID)
 	if err != nil {
-		return messages, nil
+		return nil, err
 	}
-	for i := range messages {
-		if r, ok := reactions[messages[i].WaID]; ok {
-			messages[i].Reactions = r
-		}
+	messages, err := scanMessages(rows)
+	if err != nil {
+		return nil, err
 	}
-	return messages, nil
+	return s.withReactions(chatJID, messages), nil
+}
+
+// CountSince counts a chat's messages at or after t, so the UI can load
+// enough history to include an older search match.
+func (s *Store) CountSince(chatJID string, t time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid = ? AND timestamp >= ?`,
+		chatJID, t.Unix()).Scan(&n)
+	return n, err
+}
+
+// SetStarred stars or unstars a message. It reports whether a row changed.
+func (s *Store) SetStarred(waID string, starred bool) (bool, error) {
+	res, err := s.db.Exec(`UPDATE messages SET starred = ? WHERE wa_id = ? AND starred != ?`,
+		boolToInt(starred), waID, boolToInt(starred))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SaveReaction stores or replaces a reaction on a message. An empty emoji

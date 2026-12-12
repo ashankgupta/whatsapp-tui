@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,10 @@ type IncomingMessage struct {
 	ReplyID     string // message this one replies to
 	ReplyText   string
 	ReplySender string
+
+	Forwarded    bool
+	PreviewTitle string // link preview, when the sender attached one
+	PreviewURL   string
 }
 
 // CallEvent is a simplified representation of a WhatsApp call event.
@@ -151,6 +156,8 @@ func Listen(client *whatsmeow.Client) <-chan IncomingMessage {
 		}
 
 		replyID, replyText, replySender := quoteOf(msg.Message)
+		replySender = phoneKey(client, replySender)
+		previewTitle, previewURL := linkPreviewOf(msg.Message)
 		incoming := IncomingMessage{
 			ReplyID:     replyID,
 			ReplyText:   replyText,
@@ -166,6 +173,10 @@ func Listen(client *whatsmeow.Client) <-chan IncomingMessage {
 			MediaType:   mediaType,
 			MediaName:   mediaName,
 			Raw:         raw,
+
+			Forwarded:    IsForwarded(msg.Message),
+			PreviewTitle: previewTitle,
+			PreviewURL:   previewURL,
 		}
 
 		select {
@@ -287,6 +298,7 @@ func Connect(dbPath string) *whatsmeow.Client {
 	}
 
 	client := whatsmeow.NewClient(device, waLogger("Client"))
+	EnableProgress(client)
 
 	if client.Store.ID == nil {
 		qrChan, _ := client.GetQRChannel(context.Background())
@@ -346,6 +358,7 @@ func ConnectExisting(dbPath string, timeout time.Duration) (*whatsmeow.Client, e
 	}
 
 	client := whatsmeow.NewClient(device, waLogger("Client"))
+	EnableProgress(client)
 	ready := make(chan error, 1)
 	handler := client.AddEventHandler(func(evt any) {
 		var result error
@@ -396,4 +409,31 @@ func OpenOffline(dbPath string) *whatsmeow.Client {
 		return nil
 	}
 	return whatsmeow.NewClient(device, waLog.Noop)
+}
+
+// phoneKey turns a LID key ("123…@lid") into the phone number whatsmeow has
+// mapped it to, so quotes of our own messages read "You" and quotes in groups
+// show names. Our own LID is matched directly. Other keys, and LIDs with no
+// known number, are returned unchanged.
+func phoneKey(client *whatsmeow.Client, key string) string {
+	if !strings.HasSuffix(key, "@"+types.HiddenUserServer) || client == nil || client.Store == nil {
+		return key
+	}
+	jid, err := types.ParseJID(key)
+	if err != nil {
+		return key
+	}
+	jid = jid.ToNonAD()
+	if client.Store.ID != nil && !client.Store.LID.IsEmpty() && jid.User == client.Store.LID.User {
+		return client.Store.ID.User
+	}
+	if client.Store.LIDs == nil {
+		return key
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if pn, err := client.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
+		return pn.User
+	}
+	return key
 }

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -79,6 +80,24 @@ func fileExists(path string) bool {
 
 // resolveLocalPath expands ~ and file:// paths and verifies the target.
 func resolveLocalPath(input string) (string, error) {
+	abs, err := expandLocalPath(input, "")
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("path is a directory")
+	}
+	return abs, nil
+}
+
+// expandLocalPath cleans a typed or pasted path (quotes, control characters,
+// file:// URLs, ~) and makes it absolute. Relative paths are resolved against
+// base, or the current folder when base is empty. The target is not checked.
+func expandLocalPath(input, base string) (string, error) {
 	path := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
@@ -97,9 +116,14 @@ func resolveLocalPath(input string) (string, error) {
 			return "", fmt.Errorf("invalid file URL")
 		}
 		path = u.Path
+		// file:///C:/Users/... parses to /C:/Users/... on Windows.
+		if runtime.GOOS == "windows" && len(path) > 2 && path[0] == '/' && path[2] == ':' {
+			path = path[1:]
+		}
+		path = filepath.FromSlash(path)
 	}
 
-	if path == "~" || strings.HasPrefix(path, "~/") {
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, "~"+string(filepath.Separator)) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
@@ -111,58 +135,80 @@ func resolveLocalPath(input string) (string, error) {
 		}
 	}
 
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
+	// A bare drive ("D:") means that drive's root, not its working folder.
+	if vol := filepath.VolumeName(path); vol != "" && vol == path {
+		path += string(filepath.Separator)
 	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return "", err
+	if base != "" && !filepath.IsAbs(path) {
+		path = filepath.Join(base, path)
 	}
-	if info.IsDir() {
-		return "", fmt.Errorf("path is a directory")
-	}
-	return abs, nil
+	return filepath.Abs(path)
 }
 
-// messageMediaLabel describes a media message in chat bubbles and previews.
+// legacyMediaPrefixes are the emoji labels written by older versions. They
+// are stripped so stored history renders with the same bracketed metadata as
+// new messages, without rewriting the database.
+var legacyMediaPrefixes = []string{
+	"📷 ", "🎥 ", "🎵 ", "🎤 ", "📄 ", "🧩 ", "📎 ", "🕒 ",
+	"[image] ", "[video] ", "[video message] ", "[voice] ", "[audio] ", "[file] ", "[sticker] ",
+}
+
+func stripLegacyMediaPrefix(s string) string {
+	for _, prefix := range legacyMediaPrefixes {
+		if strings.HasPrefix(s, prefix) {
+			return strings.TrimPrefix(s, prefix)
+		}
+	}
+	return s
+}
+
+// messageMediaLabel describes a media message in transcript entries and previews.
 func messageMediaLabel(msg history.Message) string {
 	switch msg.MediaType {
 	case "image":
-		caption := strings.TrimSpace(msg.Text)
-		if caption == "" || caption == "[image]" {
-			return "📷 Photo"
+		caption := stripLegacyMediaPrefix(strings.TrimSpace(msg.Text))
+		if caption == "" || caption == "Photo" || caption == "[image]" {
+			return "[image]"
 		}
-		if strings.HasPrefix(caption, "📷 ") {
-			return caption
-		}
-		return "📷 " + caption
+		return "[image] " + caption
 	case "document":
-		name := strings.TrimSpace(msg.MediaName)
+		name := singleLine(strings.TrimSpace(msg.MediaName))
 		if name == "" {
-			name = strings.TrimSpace(strings.TrimPrefix(msg.Text, "📄 "))
+			name = singleLine(stripLegacyMediaPrefix(strings.TrimSpace(msg.Text)))
 		}
-		displayName := singleLine(name)
-		label := "📄 Document"
-		if displayName != "" && displayName != "[document]" {
-			label = "📄 " + displayName
+		if name == "Document" || name == "[document]" || name == "[file]" {
+			name = ""
 		}
-		if msg.Text != "" && msg.Text != "[document]" && msg.Text != label && name != msg.Text {
-			label += "\n" + msg.Text
+		label := "[file]"
+		if name != "" {
+			label += " " + name
+		}
+		caption := stripLegacyMediaPrefix(strings.TrimSpace(msg.Text))
+		if caption != "" && caption != name && caption != "Document" && caption != "[document]" &&
+			!strings.HasPrefix(caption, "[file]") {
+			label += "\n" + caption
 		}
 		return label
 	case "video":
-		if msg.Text != "" && msg.Text != "[video]" && msg.Text != "🎥 Video" {
-			return "🎥 " + msg.Text
+		text := stripLegacyMediaPrefix(strings.TrimSpace(msg.Text))
+		if text == "" || text == "Video" || text == "Video message" || text == "[video]" {
+			return "[video]"
 		}
-		return "🎥 Video"
+		return "[video] " + text
 	case "audio":
-		if msg.Text == "" || msg.Text == "[audio]" {
-			return "🎵 Audio"
+		text := stripLegacyMediaPrefix(strings.TrimSpace(msg.Text))
+		if text == "" || text == "Audio" || text == "[audio]" {
+			return "[audio]"
 		}
-		return msg.Text
+		if text == "Voice message" {
+			return "[voice]"
+		}
+		if strings.HasPrefix(text, "Voice message") {
+			return "[voice]" + strings.TrimPrefix(text, "Voice message")
+		}
+		return text
 	case "sticker":
-		return "🧩 Sticker"
+		return "[sticker]"
 	default:
 		return msg.Text
 	}
@@ -305,47 +351,9 @@ func scaleImage(src image.Image, dst *image.RGBA) {
 	}
 }
 
-// sampleRegion averages a 4x4 grid of pixels and blends them onto the app
-// background so transparent images do not show terminal artifacts.
-func sampleRegion(src image.Image, x0, x1, y0, y1 int) (uint8, uint8, uint8) {
-	const samples = 4
-	var sumR, sumG, sumB uint64
-	count := uint64(0)
-
-	for j := 0; j < samples; j++ {
-		py := y0 + (y1-y0)*(2*j+1)/(2*samples)
-		if py >= y1 {
-			py = y1 - 1
-		}
-		if py < y0 {
-			py = y0
-		}
-		for i := 0; i < samples; i++ {
-			px := x0 + (x1-x0)*(2*i+1)/(2*samples)
-			if px >= x1 {
-				px = x1 - 1
-			}
-			if px < x0 {
-				px = x0
-			}
-
-			r, g, b := blendOnBackground(src.At(px, py))
-			sumR += uint64(r)
-			sumG += uint64(g)
-			sumB += uint64(b)
-			count++
-		}
-	}
-
-	if count == 0 {
-		return 0x0B, 0x14, 0x1A
-	}
-	return uint8(sumR / count), uint8(sumG / count), uint8(sumB / count)
-}
-
 // blendOnBackground composites a color onto the app's dark background.
 func blendOnBackground(c color.Color) (uint8, uint8, uint8) {
-	const bgR, bgG, bgB = 0x0B, 0x14, 0x1A
+	const bgR, bgG, bgB = 0x0D, 0x11, 0x17
 	r, g, b, a := c.RGBA()
 	if a == 0 {
 		return bgR, bgG, bgB
@@ -778,7 +786,7 @@ type mediaSaveResult struct {
 
 // saveMediaCmd reads cached media or re-downloads it from WhatsApp and saves a copy.
 func (m Model) saveMediaCmd(rec history.Message) bubbletea.Cmd {
-	return func() bubbletea.Msg {
+	return trackTransfer("Downloading", transferName(rec), func(pctx context.Context) bubbletea.Msg {
 		result := mediaSaveResult{
 			chatJID:   rec.ChatJID,
 			waID:      rec.WaID,
@@ -804,7 +812,7 @@ func (m Model) saveMediaCmd(rec history.Message) bubbletea.Cmd {
 				result.err = fmt.Errorf("invalid media data: %w", err)
 				return result
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(pctx, 10*time.Minute)
 			defer cancel()
 			var err error
 			data, err = m.client.DownloadAny(ctx, &raw)
@@ -847,7 +855,7 @@ func (m Model) saveMediaCmd(rec history.Message) bubbletea.Cmd {
 		result.path = path
 		result.mediaName = filepath.Base(path)
 		return result
-	}
+	})
 }
 
 // copyFile copies src to dst and removes a partial destination on failure.
@@ -876,8 +884,13 @@ func copyFile(src, dst string) error {
 
 // fileSendResult is delivered after an attachment upload finishes.
 type fileSendResult struct {
-	err       error
-	warn      string
+	err   error
+	warn  string
+	name  string   // file name, for batch reports
+	rest  []string // files still to send in this batch
+	done  int      // files finished in this batch, this one included
+	total int      // files in this batch
+
 	chatJID   string
 	text      string
 	msgID     string
@@ -887,19 +900,16 @@ type fileSendResult struct {
 	mediaName string
 }
 
-// sendFileCmd uploads a local file as an image or document.
-func (m Model) sendFileCmd(path string) bubbletea.Cmd {
-	client, chat := m.client, m.activeChat
-	return func() bubbletea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		return sendFile(ctx, client, chat, path, "")
-	}
+// sendFile uploads a local file to a chat as an image or document, with an
+// optional caption, and caches a copy in media/. id fixes the WhatsApp
+// message ID (for scheduled messages); empty lets WhatsApp pick one.
+func sendFile(ctx context.Context, client *whatsmeow.Client, chat, path, caption, id string) fileSendResult {
+	return sendFileAs(ctx, client, chat, path, caption, id, nil)
 }
 
-// sendFile uploads a local file to a chat as an image or document, with an
-// optional caption, and caches a copy in media/.
-func sendFile(ctx context.Context, client *whatsmeow.Client, chat, path, caption string) fileSendResult {
+// sendFileAs is sendFile with optional ContextInfo on the media message:
+// forwarded copies and @mentions in captions use it.
+func sendFileAs(ctx context.Context, client *whatsmeow.Client, chat, path, caption, id string, info *waE2E.ContextInfo) fileSendResult {
 	result := fileSendResult{chatJID: chat}
 
 	if client == nil || chat == "" {
@@ -947,6 +957,7 @@ func sendFile(ctx context.Context, client *whatsmeow.Client, chat, path, caption
 		if caption != "" {
 			imageMsg.Caption = proto.String(caption)
 		}
+		imageMsg.ContextInfo = info
 		outgoing = &waE2E.Message{ImageMessage: imageMsg}
 	default:
 		mediaType = "document"
@@ -975,16 +986,19 @@ func sendFile(ctx context.Context, client *whatsmeow.Client, chat, path, caption
 		if caption != "" {
 			documentMsg.Caption = proto.String(caption)
 		}
+		documentMsg.ContextInfo = info
 		outgoing = &waE2E.Message{DocumentMessage: documentMsg}
 	}
 
-	resp, err := client.SendMessage(ctx, recipient, outgoing)
+	resp, err := client.SendMessage(ctx, recipient, outgoing, sendExtra(id)...)
 	if err != nil {
 		result.err = err
 		return result
 	}
 
-	id := string(resp.ID)
+	if resp.ID != "" {
+		id = string(resp.ID)
+	}
 	if id == "" {
 		id = fmt.Sprintf("out-%d", time.Now().UnixNano())
 	}
@@ -1000,9 +1014,9 @@ func sendFile(ctx context.Context, client *whatsmeow.Client, chat, path, caption
 		cachePath = att.Path
 	}
 
-	text := "📷 Photo"
+	text := "[image]"
 	if mediaType == "document" {
-		text = "📄 " + att.Name
+		text = "[file] " + att.Name
 	}
 	if caption != "" {
 		text = caption

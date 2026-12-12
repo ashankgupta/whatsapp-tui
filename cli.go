@@ -17,7 +17,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +54,8 @@ Usage:
 Options:
   -f, --file <path>   send a file: photos as images, anything else as a document;
                       the message words become its caption
+  -a, --at <when>     send later instead of now, e.g. --at "tomorrow 9:00",
+                      --at "in 2h", --at "fri 18:30" (see 'whatsapp-tui schedule help')
   -h, --help          show this help
 
 The message is read from standard input when no words are given, or when
@@ -75,8 +76,12 @@ const mainUsage = `whatsapp-tui: WhatsApp in your terminal.
 
 Usage:
   whatsapp-tui [--dir <folder>]                     open the app
+  whatsapp-tui [--dir <folder>] [--open <chat>]     open the app in a chat (used by notifications)
   whatsapp-tui [--dir <folder>] send <to> <message>  send from the shell (see send --help)
+  whatsapp-tui [--dir <folder>] open <chat>          focus the app and open a chat (used by notifications)
   whatsapp-tui completion install                    turn on Tab completion for contacts (see completion --help)
+  whatsapp-tui schedule                              scheduled messages (see schedule help)
+  whatsapp-tui [--dir <folder>] daemon                listen in the background (for the user service)
   whatsapp-tui --version
   whatsapp-tui --help
 
@@ -86,11 +91,21 @@ live) instead of the current one.
 
 // sendRequest is what the command asks the open app to send.
 type sendRequest struct {
+	Action  string `json:"action,omitempty"` // empty: send a message
 	To      string `json:"to"`
 	Text    string `json:"text,omitempty"`
 	File    string `json:"file,omitempty"`    // absolute path
 	Caption string `json:"caption,omitempty"` // for files
+	At      string `json:"-"`                 // --at: schedule instead of sending now
 }
+
+// Requests other than sending a message.
+const (
+	actionPing             = "ping"              // is the app open?
+	actionScheduledChanged = "scheduled-changed" // reload scheduled messages
+	actionSendDue          = "send-due"          // send due scheduled messages now
+	actionOpenChat         = "open-chat"         // switch the open app to a chat
+)
 
 // sendResponse is the app's answer.
 type sendResponse struct {
@@ -110,6 +125,9 @@ func runSend(args []string) int {
 		fmt.Fprintln(os.Stderr, "whatsapp-tui send:", err)
 		fmt.Fprintln(os.Stderr, "Run 'whatsapp-tui send --help' for usage.")
 		return 2
+	}
+	if req.At != "" {
+		return scheduleSend(req)
 	}
 
 	resp, handled := sendThroughApp(req)
@@ -145,6 +163,14 @@ func parseSendArgs(args []string, stdin *os.File) (sendRequest, error) {
 			req.File = args[i]
 		case strings.HasPrefix(arg, "--file="):
 			req.File = strings.TrimPrefix(arg, "--file=")
+		case arg == "--at" || arg == "-a":
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("%s needs a time, e.g. --at \"tomorrow 9:00\"", arg)
+			}
+			i++
+			req.At = args[i]
+		case strings.HasPrefix(arg, "--at="):
+			req.At = strings.TrimPrefix(arg, "--at=")
 		case arg == "--":
 			words = append(words, args[i+1:]...)
 			i = len(args)
@@ -174,7 +200,7 @@ func parseSendArgs(args []string, stdin *os.File) (sendRequest, error) {
 	text = strings.TrimSpace(text)
 
 	if req.File != "" {
-		abs, err := filepath.Abs(req.File)
+		abs, err := absFromStart(req.File)
 		if err != nil {
 			return req, err
 		}
@@ -201,22 +227,9 @@ func isTerminal(f *os.File) bool {
 }
 
 // sendThroughApp hands the request to an open app. handled is false when no
-// app is listening.
+// app is listening. Large files can take a while to upload.
 func sendThroughApp(req sendRequest) (resp sendResponse, handled bool) {
-	conn, err := net.DialTimeout("unix", controlSocket, time.Second)
-	if err != nil {
-		return resp, false
-	}
-	defer conn.Close()
-	// Large files can take a while to upload.
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Minute))
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return sendResponse{Error: "could not reach the open app: " + err.Error()}, true
-	}
-	if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&resp); err != nil {
-		return sendResponse{Error: "the open app didn't answer: " + err.Error()}, true
-	}
-	return resp, true
+	return askApp(req, 15*time.Minute)
 }
 
 // sendDirectly connects with the saved session, sends, and disconnects.
@@ -241,7 +254,7 @@ func sendDirectly(req sendRequest) sendResponse {
 
 	// Messages that arrive while connected are delivered here and not to the
 	// app later, so keep them in history.
-	saver := startSaver(client, store)
+	saver := startSaver(client, store, "unread.json")
 	resp := deliver(client, store, saved, req)
 
 	// Let WhatsApp finish delivering messages that came in while we were
@@ -255,20 +268,28 @@ func sendDirectly(req sendRequest) sendResponse {
 // incomingSaver writes messages received during a command-line run to
 // history and tracks activity so the run can end once things are quiet.
 type incomingSaver struct {
-	incoming <-chan whatsapp.IncomingMessage
-	mu       sync.Mutex
-	last     time.Time // when the last message arrived
-	busy     bool      // saving a message right now
+	incoming   <-chan whatsapp.IncomingMessage
+	unreadPath string
+	mu         sync.Mutex
+	last       time.Time // when the last message arrived
+	busy       bool      // saving a message right now
 }
 
-func startSaver(client *whatsmeow.Client, store *history.Store) *incomingSaver {
-	s := &incomingSaver{incoming: whatsapp.Listen(client), last: time.Now()}
+func startSaver(client *whatsmeow.Client, store *history.Store, unreadPath string) *incomingSaver {
+	s := &incomingSaver{
+		incoming:   whatsapp.Listen(client),
+		unreadPath: unreadPath,
+		last:       time.Now(),
+	}
 	go func() {
 		for msg := range s.incoming {
 			s.mu.Lock()
 			s.last, s.busy = time.Now(), true
 			s.mu.Unlock()
-			_ = tui.SaveIncoming(store, msg)
+			inserted, err := tui.SaveIncoming(store, msg)
+			if err == nil && inserted && !msg.FromMe {
+				tui.AddUnread(s.unreadPath, msg.Chat)
+			}
 			s.mu.Lock()
 			s.busy = false
 			s.mu.Unlock()
@@ -315,9 +336,9 @@ func deliver(client *whatsmeow.Client, store *history.Store, saved []contacts.Co
 		return sendResponse{Error: err.Error()}
 	}
 	if req.File != "" {
-		_, err = tui.SendFile(ctx, client, store, chat, req.File, req.Caption)
+		_, err = tui.SendFile(ctx, client, store, chat, req.File, req.Caption, "")
 	} else {
-		_, err = tui.SendText(ctx, client, store, chat, req.Text)
+		_, err = tui.SendText(ctx, client, store, chat, req.Text, "")
 	}
 	return sendResult(display, err)
 }
@@ -334,36 +355,63 @@ func sendResult(display string, err error) sendResponse {
 	return sendResponse{Error: err.Error()}
 }
 
-// serveControl lets `whatsapp-tui send` use this open app's connection. It
-// returns a function that stops listening.
-func serveControl(client *whatsmeow.Client, store *history.Store, program *bubbletea.Program) func() {
+// controlServer lets `whatsapp-tui send` and the background timer use the
+// open app's connection. It starts listening before the app connects, so a
+// timer run during startup sees the app and doesn't connect as well (which
+// would knock the app offline); requests wait until the app is ready.
+type controlServer struct {
+	listener net.Listener
+	ready    chan struct{}
+	client   *whatsmeow.Client
+	store    *history.Store
+	program  *bubbletea.Program
+}
+
+// listenControl starts the control socket, or returns nil when another app
+// already serves this data folder or the socket can't be made.
+func listenControl() *controlServer {
 	// A leftover socket from a crash: remove it unless another app answers.
 	if conn, err := net.DialTimeout("unix", controlSocket, 500*time.Millisecond); err == nil {
 		conn.Close()
-		return func() {} // another app is already serving this account
+		return nil
 	}
 	_ = os.Remove(controlSocket)
 	listener, err := net.Listen("unix", controlSocket)
 	if err != nil {
-		return func() {} // sending from the shell just won't reach this app
+		return nil // the command line just won't reach this app
 	}
-
+	s := &controlServer{listener: listener, ready: make(chan struct{})}
 	go func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go handleControl(conn, client, store, program)
+			go s.handle(conn)
 		}
 	}()
-	return func() {
-		listener.Close()
-		os.Remove(controlSocket)
-	}
+	return s
 }
 
-func handleControl(conn net.Conn, client *whatsmeow.Client, store *history.Store, program *bubbletea.Program) {
+// serve starts answering requests with the app's connection.
+func (s *controlServer) serve(client *whatsmeow.Client, store *history.Store, program *bubbletea.Program) {
+	if s == nil {
+		return
+	}
+	s.client, s.store, s.program = client, store, program
+	close(s.ready)
+}
+
+// close stops listening and removes the socket.
+func (s *controlServer) close() {
+	if s == nil {
+		return
+	}
+	s.listener.Close()
+	os.Remove(controlSocket)
+}
+
+func (s *controlServer) handle(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Minute))
 	var req sendRequest
@@ -371,6 +419,33 @@ func handleControl(conn net.Conn, client *whatsmeow.Client, store *history.Store
 		_ = json.NewEncoder(conn).Encode(sendResponse{Error: "bad request: " + err.Error()})
 		return
 	}
+	// "Are you there?" needs no connection: the app is open.
+	if req.Action == actionPing {
+		_ = json.NewEncoder(conn).Encode(sendResponse{OK: true})
+		return
+	}
+	select {
+	case <-s.ready:
+	case <-time.After(2 * time.Minute):
+		_ = json.NewEncoder(conn).Encode(sendResponse{Error: "the open app is still starting; try again"})
+		return
+	}
+
+	switch req.Action {
+	case actionScheduledChanged:
+		s.program.Send(tui.ScheduledChanged())
+		_ = json.NewEncoder(conn).Encode(sendResponse{OK: true})
+		return
+	case actionSendDue:
+		s.program.Send(tui.CheckScheduled())
+		_ = json.NewEncoder(conn).Encode(sendResponse{OK: true})
+		return
+	case actionOpenChat:
+		s.program.Send(tui.OpenChat(strings.TrimSpace(req.To)))
+		_ = json.NewEncoder(conn).Encode(sendResponse{OK: true})
+		return
+	}
+
 	// Read contacts fresh: they may have changed in the app since it started.
 	saved, err := contacts.LoadContacts(contactsFile)
 	if err != nil {
@@ -380,18 +455,35 @@ func handleControl(conn net.Conn, client *whatsmeow.Client, store *history.Store
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	chat, display, err := tui.ResolveChat(ctx, client, store, saved, req.To)
+	chat, display, err := tui.ResolveChat(ctx, s.client, s.store, saved, req.To)
 	var record history.Message
 	if err == nil {
 		if req.File != "" {
-			record, err = tui.SendFile(ctx, client, store, chat, req.File, req.Caption)
+			record, err = tui.SendFile(ctx, s.client, s.store, chat, req.File, req.Caption, "")
 		} else {
-			record, err = tui.SendText(ctx, client, store, chat, req.Text)
+			record, err = tui.SendText(ctx, s.client, s.store, chat, req.Text, "")
 		}
 	}
 	resp := sendResult(display, err)
 	if resp.OK {
-		program.Send(tui.ExternalSent(record, display))
+		s.program.Send(tui.ExternalSent(record, display))
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
+}
+
+// askApp sends a request to the open app. ok is false when no app answers.
+func askApp(req sendRequest, timeout time.Duration) (resp sendResponse, ok bool) {
+	conn, err := net.DialTimeout("unix", controlSocket, time.Second)
+	if err != nil {
+		return resp, false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return sendResponse{Error: "could not reach the open app: " + err.Error()}, true
+	}
+	if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&resp); err != nil {
+		return sendResponse{Error: "the open app didn't answer: " + err.Error()}, true
+	}
+	return resp, true
 }

@@ -10,9 +10,10 @@ import (
 
 // NewModel creates a new TUI model with the given contacts (and the file they
 // are saved to), WhatsApp client, event streams and persistent history store.
-func NewModel(contactsPath string, contacts []contacts.Contact, client *whatsmeow.Client, incoming <-chan whatsapp.IncomingMessage, incomingCalls <-chan whatsapp.CallEvent, archiveEvents <-chan whatsapp.ArchiveEvent, nameEvents <-chan whatsapp.NameUpdate, store *history.Store) *Model {
+func NewModel(contactsPath string, contacts []contacts.Contact, client *whatsmeow.Client, incoming <-chan whatsapp.IncomingMessage, incomingCalls <-chan whatsapp.CallEvent, archiveEvents <-chan whatsapp.ArchiveEvent, readEvents <-chan whatsapp.ReadEvent, nameEvents <-chan whatsapp.NameUpdate, store *history.Store, unreadPath string) *Model {
 	m := &Model{
 		contactsPath:     contactsPath,
+		unreadPath:       unreadPath,
 		peopleNames:      make(map[string]string),
 		groupNames:       make(map[string]string),
 		nameEvents:       nameEvents,
@@ -34,8 +35,10 @@ func NewModel(contactsPath string, contacts []contacts.Contact, client *whatsmeo
 		incoming:         incoming,
 		incomingCalls:    incomingCalls,
 		archiveEvents:    archiveEvents,
+		readEvents:       readEvents,
 		archived:         make(map[string]bool),
-		unread:           make(map[string]int),
+		settings:         make(map[string]whatsapp.ChatSettings),
+		unread:           loadUnread(unreadPath),
 		imagePreviews:    make(map[string]string),
 		imagePreviewErrs: make(map[string]string),
 		sixels:           make(map[int]*sixelImage),
@@ -45,6 +48,15 @@ func NewModel(contactsPath string, contacts []contacts.Contact, client *whatsmeo
 	}
 
 	m.refreshConversations()
+	m.reloadScheduled()
 
+	return m
+}
+
+// WithEvents adds the optional event streams: mute/pin/star changes and
+// delivery/read receipts. Call it before the program starts.
+func (m *Model) WithEvents(settings <-chan whatsapp.SettingsEvent, receipts <-chan whatsapp.ReceiptEvent) *Model {
+	m.settingsEvents = settings
+	m.receiptEvents = receipts
 	return m
 }

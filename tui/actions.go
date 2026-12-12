@@ -75,7 +75,7 @@ func (m Model) quoteLabel(msg history.Message) string {
 	switch {
 	case msg.ReplySender == "":
 		return "Message"
-	case msg.ReplySender == m.ownUser():
+	case m.isOwnKey(msg.ReplySender):
 		return "You"
 	case strings.HasSuffix(msg.ChatJID, "@g.us"):
 		return m.chatName(msg.ReplySender)
@@ -105,7 +105,7 @@ func (m *Model) closeActions() {
 }
 
 // handleActionKey handles keys while a message is being picked to reply to,
-// edit or delete.
+// copy, edit or delete.
 func (m *Model) handleActionKey(msg bubbletea.KeyMsg) bubbletea.Cmd {
 	if m.reactionTarget < 0 || m.reactionTarget >= len(m.chatMessages) {
 		m.acting, m.confirmDelete = false, false
@@ -137,7 +137,7 @@ func (m *Model) handleActionKey(msg bubbletea.KeyMsg) bubbletea.Cmd {
 			m.reactionTarget++
 		}
 		m.statusMessage = ""
-	case "esc", "ctrl+a":
+	case "esc":
 		m.acting = false
 		m.chatScroll = m.reactionScroll
 		m.statusMessage = ""
@@ -151,6 +151,19 @@ func (m *Model) handleActionKey(msg bubbletea.KeyMsg) bubbletea.Cmd {
 		m.replyTo, m.editing = &reply, nil
 		m.closeActions()
 		m.statusMessage = ""
+
+	case "c":
+		switch {
+		case target.Text == "":
+			m.statusMessage = "⚠️ This message has nothing to copy"
+		case target.Text == history.DeletedText:
+			m.statusMessage = "⚠️ This message was deleted"
+		default:
+			m.acting = false
+			m.scrollToMessage(m.reactionTarget)
+			m.statusMessage = "Copying message..."
+			return copyMessageCmd(target.Text)
+		}
 
 	case "e":
 		switch {
@@ -170,6 +183,17 @@ func (m *Model) handleActionKey(msg bubbletea.KeyMsg) bubbletea.Cmd {
 			m.closeActions()
 			m.statusMessage = ""
 		}
+
+	case "s":
+		return m.toggleStar(m.reactionTarget)
+
+	case "i":
+		m.showMessageInfo(m.reactionTarget)
+		return nil
+
+	case "f":
+		m.startForward(m.reactionTarget)
+		return nil
 
 	case "d":
 		switch {
@@ -233,4 +257,22 @@ func (m Model) revokeMessageCmd(target history.Message) bubbletea.Cmd {
 		}
 		return revokeResult{chatJID: m.activeChat, targetID: target.WaID}
 	}
+}
+
+// isOwnKey reports whether a stored sender key is this account: its phone
+// number, or its LID ("123…@lid"), which other people's phones may use when
+// quoting us. Rows saved before LIDs were mapped still carry the LID.
+func (m Model) isOwnKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	if key == m.ownUser() {
+		return true
+	}
+	if m.client == nil || m.client.Store == nil || m.client.Store.LID.IsEmpty() {
+		return false
+	}
+	user, server, found := strings.Cut(key, "@")
+	user, _, _ = strings.Cut(user, ":") // drop a device part
+	return found && server == "lid" && user == m.client.Store.LID.User
 }

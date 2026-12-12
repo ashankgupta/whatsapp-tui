@@ -103,7 +103,7 @@ func (m *Model) finishRecording() bubbletea.Cmd {
 
 // sendVoiceCmd finishes the recording and sends it as a WhatsApp voice note.
 func (m Model) sendVoiceCmd(rec *audio.Recorder) bubbletea.Cmd {
-	return func() bubbletea.Msg {
+	return trackTransfer("Uploading", "voice message", func(pctx context.Context) bubbletea.Msg {
 		result := fileSendResult{chatJID: m.activeChat}
 		voicePath := rec.Path[:len(rec.Path)-len(filepath.Ext(rec.Path))] + ".ogg"
 		defer os.Remove(rec.Path)
@@ -137,7 +137,7 @@ func (m Model) sendVoiceCmd(rec *audio.Recorder) bubbletea.Cmd {
 			return result
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(pctx, 5*time.Minute)
 		defer cancel()
 		upload, err := m.client.Upload(ctx, data, whatsmeow.MediaAudio)
 		if err != nil {
@@ -176,7 +176,7 @@ func (m Model) sendVoiceCmd(rec *audio.Recorder) bubbletea.Cmd {
 		result.mediaType = "audio"
 		result.mediaPath = cachePath
 		return result
-	}
+	})
 }
 
 // voiceLabel is the bubble text for a voice message.
@@ -266,7 +266,7 @@ func (m *Model) playSelectedAudio() bubbletea.Cmd {
 
 // downloadAudioCmd fetches a voice message or video so it can be played.
 func (m Model) downloadAudioCmd(rec history.Message) bubbletea.Cmd {
-	return func() bubbletea.Msg {
+	return trackTransfer("Downloading", transferName(rec), func(pctx context.Context) bubbletea.Msg {
 		result := audioFileMsg{waID: rec.WaID, mediaType: rec.MediaType, kind: playKind(rec)}
 		var raw waE2E.Message
 		if err := proto.Unmarshal(rec.MediaRaw, &raw); err != nil || m.client == nil {
@@ -274,7 +274,7 @@ func (m Model) downloadAudioCmd(rec history.Message) bubbletea.Cmd {
 			return result
 		}
 		// Videos can be large; give them longer to download.
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(pctx, 10*time.Minute)
 		defer cancel()
 		data, err := m.client.DownloadAny(ctx, &raw)
 		if err != nil {
@@ -289,7 +289,7 @@ func (m Model) downloadAudioCmd(rec history.Message) bubbletea.Cmd {
 		}
 		result.path, result.err = cacheMediaBytes(rec.WaID, rec.MediaName, mimeType, data)
 		return result
-	}
+	})
 }
 
 // handleAudioFile stores a downloaded voice message and plays it.
@@ -406,9 +406,9 @@ func (m Model) playbackStatus() string {
 		progress = formatDuration(elapsed) + " / " + formatDuration(m.playingLength)
 	}
 	if m.playingVideo {
-		return "▶ Playing video in its own window  " + progress + "  •  ^P Stop"
+		return "> video in its own window  " + progress + "  •  ^P stop"
 	}
-	return "▶ Playing voice message  " + progress + "  •  ^P Stop"
+	return "> playing voice message  " + progress + "  •  ^P stop"
 }
 
 // handleVoiceTick keeps the recording timer and playback progress moving.
@@ -433,13 +433,14 @@ func (m *Model) handleVoiceTick() bubbletea.Cmd {
 }
 
 // handleVoiceKey handles keys while recording or picking a message to play.
+// Starting those modes is done with /voice and /play, not a Ctrl shortcut.
 func (m *Model) handleVoiceKey(msg bubbletea.KeyMsg) (bubbletea.Cmd, bool) {
 	if m.step != 1 {
 		return nil, false
 	}
 	if m.recorder != nil {
 		switch msg.String() {
-		case "enter", "ctrl+t":
+		case "enter":
 			return m.finishRecording(), true
 		case "esc":
 			m.cancelRecording()
@@ -448,7 +449,7 @@ func (m *Model) handleVoiceKey(msg bubbletea.KeyMsg) (bubbletea.Cmd, bool) {
 	}
 	if m.choosingAudio {
 		switch msg.String() {
-		case "enter", "ctrl+p":
+		case "enter":
 			return m.playSelectedAudio(), true
 		case "up", "k":
 			m.moveAudioTarget(-1)
@@ -460,26 +461,11 @@ func (m *Model) handleVoiceKey(msg bubbletea.KeyMsg) (bubbletea.Cmd, bool) {
 		}
 		return nil, true
 	}
-	if m.attaching || m.selecting() || m.savingMedia {
-		return nil, false
-	}
-	switch msg.String() {
-	case "ctrl+t":
-		return m.startRecording(), true
-	case "ctrl+p":
-		if m.player != nil || m.playingID != "" {
-			m.stopPlayback()
-			m.statusMessage = "Playback stopped"
-			return nil, true
-		}
-		m.startChoosingAudio()
-		return nil, true
-	}
 	return nil, false
 }
 
 // renderRecording replaces the message box while recording.
-func (m Model) renderRecording(innerWidth int) string {
+func (m Model) renderRecording() string {
 	elapsed := m.recorder.Elapsed()
 	dot := "●"
 	if int(elapsed/(500*time.Millisecond))%2 == 1 {
@@ -487,5 +473,5 @@ func (m Model) renderRecording(innerWidth int) string {
 	}
 	line := errorTextStyle.Render(dot+" Recording") + "  " + normalStyle.Render(formatDuration(elapsed)) +
 		"   " + mutedStyle.Render("Speak now…")
-	return inputBarStyle.Width(innerWidth).Render(line)
+	return m.renderInputField(line)
 }
