@@ -23,7 +23,7 @@ func TestWriteSyntheticCaptures(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
 
-	out := filepath.Join("..", ".impeccable", "review")
+	out := filepath.Join("testdata", "captures")
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		t.Fatal(err)
 	}

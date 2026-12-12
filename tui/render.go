@@ -139,14 +139,6 @@ func padRight(s string, width int) string {
 	return s
 }
 
-// padLeft pads a styled cell on the left to a fixed column width.
-func padLeft(s string, width int) string {
-	if w := lipgloss.Width(s); w < width {
-		return strings.Repeat(" ", width-w) + s
-	}
-	return s
-}
-
 // initials returns up to two uppercase initials for a name.
 func initials(name string) string {
 	fields := strings.Fields(strings.TrimPrefix(name, "~ ")) // profile names are shown as "~ Name"
@@ -436,8 +428,7 @@ func (m Model) renderListRow(name, when, preview string, unread int, selected bo
 	return m.renderListRowWithAvatar(avatar(name), name, when, preview, unread, selected)
 }
 
-// renderListRowTag is renderListRow with a short leading tag, used for the
-// scheduled screen and the new-contact record.
+// listTagAvatar draws the short leading tag used by the scheduled screen.
 func listTagAvatar(tag, name string) string {
 	if tag == "" {
 		return avatar(name)
@@ -449,10 +440,6 @@ func listTagAvatar(tag, name string) string {
 		Width(4).
 		Align(lipgloss.Center).
 		Render(truncate(tag, 4))
-}
-
-func (m Model) renderListRowTag(tag, name, when, preview string, unread int, selected bool) string {
-	return m.renderListRowWithAvatar(listTagAvatar(tag, name), name, when, preview, unread, selected)
 }
 
 func (m Model) listRowMetrics(unread int) (int, string) {
@@ -1200,20 +1187,6 @@ func renderReactionPills(reactions map[string]string, sent bool) string {
 		parts = append(parts, style.Render(label))
 	}
 	return strings.Join(parts, " ")
-}
-
-// reactionSummary keeps a plain-text form for callers that do not want chips.
-func reactionSummary(reactions map[string]string) string {
-	totals := reactionTotals(reactions)
-	parts := make([]string, len(totals))
-	for i, total := range totals {
-		if total.count > 1 {
-			parts[i] = fmt.Sprintf("%s %d", total.emoji, total.count)
-		} else {
-			parts[i] = total.emoji
-		}
-	}
-	return strings.Join(parts, "  ")
 }
 
 // renderInputField draws a bordered composer line, used while recording.

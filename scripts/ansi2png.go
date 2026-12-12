@@ -1,3 +1,10 @@
+//go:build ignore
+
+// ansi2png renders a captured ANSI transcript into a PNG, used to produce
+// the screenshots in assets/ from the fixtures written by
+// `go test -tags capture ./tui -run TestWriteSyntheticCaptures`:
+//
+//	go run scripts/ansi2png.go tui/testdata/captures/desktop.txt assets/chat.png 9 18
 package main
 
 import (

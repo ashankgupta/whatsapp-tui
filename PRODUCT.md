@@ -38,7 +38,7 @@ Name: `whatsapp-tui`. The shipped surface keeps the familiar dark WhatsApp-like 
 
 ## Evidence on Hand
 
-`README.md` and `CLAUDE.md` document behavior, keybindings, data files and visual system. Representative code lives in `tui/`, `whatsapp/`, `history/`, `schedule/`, `cli.go` and `daemon.go`. The current UI is verified with synthetic ANSI fixtures and their headless PNG renderings under `.impeccable/review/`; no account, session database, contact list or real chat is represented there.
+`README.md` and `CLAUDE.md` document behavior, keybindings, data files and visual system. Representative code lives in `tui/`, `whatsapp/`, `history/`, `schedule/`, `cli.go` and `daemon.go`. The current UI is verified with synthetic ANSI fixtures and their headless PNG renderings under `tui/testdata/captures/`; no account, session database, contact list or real chat is represented there.
 
 ## Product Principles
 

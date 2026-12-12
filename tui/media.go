@@ -351,44 +351,6 @@ func scaleImage(src image.Image, dst *image.RGBA) {
 	}
 }
 
-// sampleRegion averages a 4x4 grid of pixels and blends them onto the app
-// background so transparent images do not show terminal artifacts.
-func sampleRegion(src image.Image, x0, x1, y0, y1 int) (uint8, uint8, uint8) {
-	const samples = 4
-	var sumR, sumG, sumB uint64
-	count := uint64(0)
-
-	for j := 0; j < samples; j++ {
-		py := y0 + (y1-y0)*(2*j+1)/(2*samples)
-		if py >= y1 {
-			py = y1 - 1
-		}
-		if py < y0 {
-			py = y0
-		}
-		for i := 0; i < samples; i++ {
-			px := x0 + (x1-x0)*(2*i+1)/(2*samples)
-			if px >= x1 {
-				px = x1 - 1
-			}
-			if px < x0 {
-				px = x0
-			}
-
-			r, g, b := blendOnBackground(src.At(px, py))
-			sumR += uint64(r)
-			sumG += uint64(g)
-			sumB += uint64(b)
-			count++
-		}
-	}
-
-	if count == 0 {
-		return 0x0D, 0x11, 0x17
-	}
-	return uint8(sumR / count), uint8(sumG / count), uint8(sumB / count)
-}
-
 // blendOnBackground composites a color onto the app's dark background.
 func blendOnBackground(c color.Color) (uint8, uint8, uint8) {
 	const bgR, bgG, bgB = 0x0D, 0x11, 0x17
@@ -936,16 +898,6 @@ type fileSendResult struct {
 	mediaType string
 	mediaPath string
 	mediaName string
-}
-
-// sendFileCmd uploads a local file as an image or document.
-func (m Model) sendFileCmd(path string) bubbletea.Cmd {
-	client, chat := m.client, m.activeChat
-	return trackTransfer("Uploading", filepath.Base(path), func(ctx context.Context) bubbletea.Msg {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		defer cancel()
-		return sendFile(ctx, client, chat, path, "", "")
-	})
 }
 
 // sendFile uploads a local file to a chat as an image or document, with an

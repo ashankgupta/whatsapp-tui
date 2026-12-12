@@ -60,7 +60,7 @@ A terminal-based WhatsApp messenger built in Go using [whatsmeow](https://github
 ### Message actions
 ![Highlighted message bubble in the action picker](assets/actions.png)
 
-*Screenshots are synthetic renders from the fixtures in `.impeccable/review/`; they contain no account or chat data.*
+*Screenshots are synthetic renders from the fixtures in `tui/testdata/captures/`; they contain no account or chat data.*
 
 ---
 

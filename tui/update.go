@@ -1021,7 +1021,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 				m.unread[msg.chat] += msg.restore
 			}
 			m.statusMessage = "⚠️ Could not mark chat read: " + msg.err.Error()
-		} else if _, ok := m.unread[msg.chat]; ok {
+		} else {
 			delete(m.unread, msg.chat)
 		}
 		if msg.err == nil || msg.restore > 0 {

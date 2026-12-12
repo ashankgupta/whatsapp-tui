@@ -537,20 +537,6 @@ func (m *Model) applyEdit(chatJID, targetID, text string, deleted bool) {
 	}
 }
 
-// reactionTargetPreview describes the message currently selected for reacting.
-func (m Model) reactionTargetPreview() string {
-	if m.reactionTarget < 0 || m.reactionTarget >= len(m.chatMessages) {
-		return "no message"
-	}
-	msg := m.chatMessages[m.reactionTarget]
-	who := "You"
-	if !msg.FromMe {
-		who = m.senderName(msg)
-	}
-	text := strings.ReplaceAll(msg.Text, "\n", " ")
-	return who + ": " + truncate(text, 28)
-}
-
 // reactionResult is delivered back to Update after a reaction attempt.
 type reactionResult struct {
 	err      error

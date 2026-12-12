@@ -173,7 +173,7 @@ func (m Model) helpCardSize() (width, bodyRows int) {
 	return width, bodyRows
 }
 
-func (m *Model) helpKeep(lines, index []int) {
+func (m *Model) helpKeep(index []int) {
 	_, rows := m.helpCardSize()
 	at := 0
 	for i, idx := range index {
@@ -192,13 +192,12 @@ func (m *Model) helpKeep(lines, index []int) {
 		m.help.scroll = at - rows + 1
 	}
 	m.help.scroll = max(0, min(m.help.scroll, max(0, len(index)-rows)))
-	_ = lines
 }
 
 func (m *Model) handleHelpKey(msg bubbletea.KeyMsg) bubbletea.Cmd {
 	h := m.help
 	width, _ := m.helpCardSize()
-	_, index, list := m.helpRows(width - 10)
+	_, _, list := m.helpRows(width - 10)
 	switch msg.Type {
 	case bubbletea.KeyEsc:
 		if h.query != "" {
@@ -245,9 +244,9 @@ func (m *Model) handleHelpKey(msg bubbletea.KeyMsg) bubbletea.Cmd {
 		m.help = nil
 		return m.useCommand(d)
 	}
-	_, index, list = m.helpRows(width - 10)
+	_, index, list := m.helpRows(width - 10)
 	h.cursor = max(0, min(h.cursor, len(list)-1))
-	m.helpKeep(nil, index)
+	m.helpKeep(index)
 	return nil
 }
 
