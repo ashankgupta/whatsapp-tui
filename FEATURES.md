@@ -209,4 +209,4 @@ placed while it is open.
 - Typing indicator and online/last seen in the header
 - Poll vote counts and voting
 - History recovery from the phone for messages missed before the daemon fix
-- Drafts kept per chat, and a key to jump to the next unread chat
+- A key to jump to the next unread chat

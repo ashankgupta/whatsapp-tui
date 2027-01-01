@@ -399,6 +399,9 @@ func (m Model) renderChatsList() string {
 		if c.FromMe {
 			preview = "You: " + preview
 		}
+		if draft := m.draftPreview(c.ChatJID); draft != "" {
+			preview = draft
+		}
 		when := listTime(c.Timestamp)
 		if status := m.listStatus(c.ChatJID); status != "" {
 			when = status + "  ·  " + when

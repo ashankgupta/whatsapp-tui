@@ -375,6 +375,7 @@ func (m *Model) commandOpen() bubbletea.Cmd {
 }
 
 func (m *Model) commandRecents() bubbletea.Cmd {
+	m.stashDraft()
 	m.stopChatSearch()
 	m.showArchived = false
 	m.refreshConversations()

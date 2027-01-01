@@ -42,6 +42,7 @@ type Model struct {
 	settingsEvents     <-chan whatsapp.SettingsEvent
 	receiptEvents      <-chan whatsapp.ReceiptEvent
 	mention            mentionState                     // @mention suggestions in groups
+	drafts             map[string]history.Draft         // unsent text per chat, saved in history.db
 	draftMentions      map[string]string                // "@Name" in the draft → member JID
 	imageQueue         []history.Message                // images still to download for the open chat
 	backfilling        map[string]bool                  // WaIDs being downloaded by the queue (quiet status)

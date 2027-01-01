@@ -31,6 +31,7 @@ A terminal-based WhatsApp messenger built in Go using [whatsmeow](https://github
 - Create polls: `/poll Lunch? | Pizza | Sushi` (`-m` first for several answers)
 - Link previews: a link you send gets its page title, like on the phone (`WHATSAPP_TUI_LINK_PREVIEWS=off` turns this off)
 - Media gallery with `/media`: every photo, video and sticker in a chat as a thumbnail grid, plus documents and audio as lists; `Enter` opens, `d` downloads, `g` shows the message in the chat
+- Unsent text is kept per chat, also after a restart; Recent chats shows it as `Draft: …`
 - Export a chat to `downloads/` as Markdown with `/export`, or plain text with `/export txt`
 - Live progress bar for uploads and downloads: MB done of total, percent, speed and time left
 - Message reactions — see counts inline with each entry and react to any message with `/react`
