@@ -254,9 +254,14 @@ func TestVisualTweaksRound2(t *testing.T) {
 		if got := dayLabel(time.Date(2024, 3, 5, 10, 0, 0, 0, time.Local)); got != "Tue 5 Mar 2024" {
 			t.Errorf("older date label = %q", got)
 		}
-		thisYear := time.Date(time.Now().Year(), 2, 3, 10, 0, 0, 0, time.Local)
-		if got := dayLabel(thisYear); got != thisYear.Format("Mon 2 Jan") {
-			t.Errorf("this-year date label = %q", got)
+		// Ten days ago, so the test also works at the start of a year.
+		recent := time.Now().AddDate(0, 0, -10)
+		layout := "Mon 2 Jan"
+		if recent.Year() != time.Now().Year() {
+			layout = "Mon 2 Jan 2006"
+		}
+		if got := dayLabel(recent); got != recent.Format(layout) {
+			t.Errorf("recent date label = %q", got)
 		}
 	})
 
