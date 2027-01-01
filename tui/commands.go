@@ -15,7 +15,7 @@ import (
 // commandNames is the help order. Keep it short: the footer shows only the
 // first few hints that fit, and /help prints this list in full.
 var commandNames = []string{
-	"/help", "/act", "/file", "/emoji", "/voice", "/later", "/play", "/save", "/doc",
+	"/help", "/act", "/file", "/emoji", "/editor", "/voice", "/later", "/play", "/save", "/doc",
 	"/react", "/name", "/new", "/delete", "/open", "/recents", "/find", "/starred", "/mute", "/unmute", "/pin", "/info", "/media", "/poll", "/paste", "/export",
 }
 
@@ -128,6 +128,9 @@ func (m *Model) runCommand(raw string) (bubbletea.Cmd, bool) {
 			m.openEmojiPicker(false)
 		}
 		return nil, true
+	case "editor":
+		m.clearCommandInput()
+		return m.commandEditor(args), true
 	case "voice":
 		m.clearCommandInput()
 		return m.commandVoice(), true

@@ -187,6 +187,7 @@ App actions are typed as commands in the chat composer or a list search box. `/h
 | `/save` | Save the highlighted media |
 | `/doc` | Open the newest document's action chooser (Download / Open) |
 | `/emoji` | Open the emoji picker (same as `Ctrl+E`) |
+| `/editor [text]` | Write the message in `$VISUAL` or `$EDITOR`; `Ctrl+X` does the same with the text already typed |
 | `/react` | Pick a message and choose a reaction with `1`–`6`, or `+` for any emoji |
 | `/name` | Add or rename the current contact |
 | `/new [number]` | Add a contact |
@@ -207,7 +208,7 @@ App actions are typed as commands in the chat composer or a list search box. `/h
 
 Typing `/` in a chat lists matching commands above the composer (`↑↓` choose, `Enter` run, `Tab` complete, `Esc` hide), so you rarely need `/help`.
 
-Navigation and editing keys stay as keys; app actions use slash commands above. `Ctrl+C` quits, `Ctrl+U` clears an input, `Ctrl+N` adds a composer line and `Ctrl+E` opens the emoji picker.
+Navigation and editing keys stay as keys; app actions use slash commands above. `Ctrl+C` quits, `Ctrl+U` clears an input, `Ctrl+N` adds a composer line, `Ctrl+E` opens the emoji picker and `Ctrl+X` opens the message in your editor.
 
 | Screen | Keys |
 | --- | --- |

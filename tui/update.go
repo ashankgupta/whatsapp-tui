@@ -296,6 +296,11 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 				return m, nil
 			}
 
+		case bubbletea.KeyCtrlX:
+			if m.step == 1 {
+				return m, m.commandEditor(m.commandText())
+			}
+
 		case bubbletea.KeyCtrlN:
 			if m.step == 1 {
 				wasBottom := m.chatScroll >= m.maxChatScroll()
@@ -898,6 +903,10 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 
 	case galleryThumbsMsg:
 		m.handleGalleryThumbs(msg)
+		return m, nil
+
+	case editorDoneMsg:
+		m.handleEditorDone(msg)
 		return m, nil
 
 	case pasteResult:
