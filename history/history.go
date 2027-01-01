@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS chat_names (
 	updated  INTEGER NOT NULL
 );
 `
-	if _, err := db.Exec(schema + scheduledSchema + prefsSchema + receiptsSchema); err != nil {
+	if _, err := db.Exec(schema + scheduledSchema + prefsSchema + receiptsSchema + draftsSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -506,9 +506,12 @@ func (s *Store) MediaPath(waID string) (string, error) {
 	return path, err
 }
 
-// DeleteChat removes all stored messages and reactions for a chat.
+// DeleteChat removes all stored messages, reactions and the draft of a chat.
 func (s *Store) DeleteChat(chatJID string) error {
 	if _, err := s.db.Exec(`DELETE FROM reactions WHERE chat_jid = ?`, chatJID); err != nil {
+		return err
+	}
+	if err := s.SaveDraft(chatJID, Draft{}); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM messages WHERE chat_jid = ?`, chatJID)

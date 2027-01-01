@@ -36,6 +36,7 @@ func NewModel(contactsPath string, contacts []contacts.Contact, client *whatsmeo
 		incomingCalls:    incomingCalls,
 		archiveEvents:    archiveEvents,
 		readEvents:       readEvents,
+		drafts:           loadDrafts(store),
 		archived:         make(map[string]bool),
 		settings:         make(map[string]whatsapp.ChatSettings),
 		unread:           loadUnread(unreadPath),

@@ -175,7 +175,9 @@ func runApp() {
 		go p.Send(tui.OpenChat(chat))
 	}
 
-	if _, err := p.Run(); err != nil {
+	_, err = p.Run()
+	model.SaveOpenDraft()
+	if err != nil {
 		control.close()
 		fmt.Println("💥 App crashed:", err)
 		os.Exit(1)

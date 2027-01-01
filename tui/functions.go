@@ -186,6 +186,7 @@ func (m Model) messageHeight(i int) int {
 
 // openChat loads the conversation history and switches to the chat view.
 func (m *Model) openChat(chatJID string) bubbletea.Cmd {
+	m.stashDraft()
 	if m.step == 3 || (m.step == stepScheduled && m.schedReturn == 3) {
 		m.returnStep = 3
 	} else {
@@ -212,9 +213,8 @@ func (m *Model) openChat(chatJID string) bubbletea.Cmd {
 	m.forward = nil
 	m.gallery = nil
 	m.pendingFiles = nil
-	m.mention, m.draftMentions = mentionState{}, nil
-	m.messageLines = []string{""}
-	m.currentLine = 0
+	m.mention = mentionState{}
+	m.restoreDraft()
 	m.whenPrompt, m.whenInput, m.reschedID = false, "", 0
 
 	if m.store != nil {

@@ -408,6 +408,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 					m.cancelComposer()
 					return m, nil
 				}
+				m.stashDraft()
 				m.step = m.returnStep
 				m.statusMessage = ""
 				if m.step == 3 {
@@ -690,6 +691,7 @@ func (m *Model) update(msg bubbletea.Msg) (bubbletea.Model, bubbletea.Cmd) {
 			m.chatMessages = append(m.chatMessages, record)
 		}
 
+		m.setDraft(msg.chatJID, history.Draft{})
 		if msg.chatJID == m.activeChat {
 			m.replyTo = nil
 			m.messageLines = []string{""}
