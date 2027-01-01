@@ -64,10 +64,7 @@ func (m Model) listRows() int {
 
 // chatLineBudget is how many rendered lines the chat history can occupy.
 func (m Model) chatLineBudget() int {
-	inputLines := len(m.messageLines)
-	if inputLines < 1 {
-		inputLines = 1
-	}
+	inputLines := len(m.composerRows())
 	if m.attaching {
 		inputLines = 1
 	}

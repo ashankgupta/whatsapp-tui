@@ -1224,25 +1224,38 @@ func (m Model) renderInput() string {
 		lines = []string{""}
 	}
 
-	rendered := make([]string, 0, len(lines))
-	for i, line := range lines {
-		if len(lines) == 1 && line == "" {
-			hint := "/help"
-			if len(m.chatScheduled) > 0 {
-				hint = "/later"
-			}
-			left := cursor + " " + mutedStyle.Render("Type a message")
-			hintWidth := max(1, innerWidth-inputBarStyle.GetHorizontalPadding())
-			rendered = append(rendered, padBetween(left, mutedStyle.Render(hint), hintWidth))
-			continue
+	if len(lines) == 1 && lines[0] == "" {
+		hint := "/help"
+		if len(m.chatScheduled) > 0 {
+			hint = "/later"
 		}
+		left := cursor + " " + mutedStyle.Render("Type a message")
+		hintWidth := max(1, innerWidth-inputBarStyle.GetHorizontalPadding())
+		return inputBarStyle.Width(innerWidth).Render(padBetween(left, mutedStyle.Render(hint), hintWidth))
+	}
+	return inputBarStyle.Width(innerWidth).Render(strings.Join(m.composerRows(), "\n"))
+}
+
+// composerRows are the composer's screen rows: the text wrapped to the box,
+// with the cursor. A text taller than a third of the screen shows its end,
+// where the cursor is.
+func (m Model) composerRows() []string {
+	width := max(1, max(10, m.terminalWidth-4)-inputBarStyle.GetHorizontalPadding())
+	var rows []string
+	for i, line := range m.messageLines {
 		text := normalStyle.Render(line)
 		if i == m.currentLine {
-			text += cursor
+			text += accentStyle.Render("▏")
 		}
-		rendered = append(rendered, text)
+		rows = append(rows, strings.Split(ansi.Wrap(text, width, ""), "\n")...)
 	}
-	return inputBarStyle.Width(innerWidth).Render(strings.Join(rendered, "\n"))
+	if len(rows) == 0 {
+		return []string{""}
+	}
+	if limit := max(3, m.terminalHeight/3); len(rows) > limit {
+		rows = rows[len(rows)-limit:]
+	}
+	return rows
 }
 
 // renderComposerBanner shows the message being replied to or edited, right above the input.

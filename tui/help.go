@@ -33,6 +33,7 @@ var commandDocs = []commandDoc{
 	{name: "later", args: "[message]", desc: "Schedule a message, or open Scheduled messages", group: "Messages"},
 	{name: "poll", args: "Question | a | b", desc: "Send a poll (-m first allows several answers)", group: "Messages", where: "chat", needs: true},
 	{name: "emoji", desc: "Open the emoji picker (also Ctrl+E)", group: "Messages", where: "chat"},
+	{name: "editor", args: "[text]", desc: "Write the message in $VISUAL or $EDITOR (Ctrl+X keeps the typed text)", group: "Messages", where: "chat"},
 
 	{name: "file", args: "[path]", desc: "Send files: browse, Tab marks several, then add a caption", group: "Files and media", where: "chat"},
 	{name: "paste", desc: "Send the screenshot or files on the clipboard", group: "Files and media", where: "chat"},
